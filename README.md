@@ -6,6 +6,10 @@ Heffy is a voice and screen assistant for Windows. You hold Ctrl+Space, say what
 
 It is free and open source under the MIT licence. You can read more about it at [heffy.dev](https://heffy.dev).
 
+![Heffy — talk to your PC, and it clicks for you](docs/assets/heffy-product.png)
+
+![Heffy finds the report, highlights it and asks before sending](docs/assets/heffy-demo.gif)
+
 ## Who it is for
 
 Heffy is for people who spend the day in Windows apps and would rather say "open my last invoice and send it to Anna" than click through five windows to do it. It also helps when your hands are busy, when the mouse is hard to use, or when you simply don't know where a setting lives and want someone to show you. In Guide mode it never acts at all: it points at the right place on the screen and explains, and you do the clicking yourself.
@@ -54,7 +58,7 @@ Heffy checks GitHub for a new version when you press Check now in Settings > Abo
 - **Talk to it.** Hold Ctrl+Space, say what to do, and let go. If your Chinese, Japanese or Korean input method already uses Ctrl+Space, Heffy picks Ctrl+Shift+Space on its first start. You can change both shortcuts in Settings. Alt+Shift+Space opens the panel, where you can type a request instead.
 - **Call it by name.** Say "Heffy, open the browser". On a new install the wake word box is checked on the voice step of the first run, and you can uncheck it there or turn it off later in Settings > Voice. Nothing listens until you finish that step, and nothing listens while no brain is connected. While it listens, the tray icon shows a red dot, and a small detector on your PC waits for the name, so nothing leaves the computer before you say it. "Heffy, stop" always stops it.
 - **See what it is doing.** A small companion on the screen (a paper plane or a paper arrow, or none at all, as you choose) shows whether Heffy is listening, thinking or working, and points at the spot it is about to click. When a step needs your OK, it asks right there, and only your own mouse click answers.
-- **Choose how much it may do.** Dry-run is the default: Heffy shows where it would click and touches nothing. Background works inside one app you pick while you keep using the rest of the PC. Drive moves your real mouse and types, and you have to turn it on in Settings first. Guide explains and points, and never acts.
+- **Choose how much it may do.** On a new install, setup asks once: **Do it for me** (Background, the recommended default) or **Only show me** (Dry-run). Background works inside one app you pick while you keep using the rest of the PC. Dry-run shows where it would click and touches nothing. Drive moves your real mouse and types, and you have to turn it on in Settings first. Guide explains and points, and never acts.
 - **Use the model you like.** The first step of the setup connects a brain, and Heffy checks that it answers before you go on. It can be the ChatGPT plan you already pay for, signed in through the Codex app, or OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek, Groq or your own OpenAI-compatible server with your own key, or a model running on your PC through Ollama or LM Studio, which needs no key at all.
 - **Choose where your voice goes.** In Settings > Voice you can download a speech model once (Parakeet, GigaAM for Russian, Canary or Whisper), and from then on your voice turns into text right on this computer, without the internet. You can also use Groq, AssemblyAI, Deepgram, Gemini or OpenAI with your key, or your own speech server. With a DeepSeek brain and no other speech key, DeepSeek turns your voice into text with the brain's key.
 - **Keep it on this PC.** In Settings > Models, Keep it on this PC downloads a small vision model (Qwen3-VL 2B) and a speech model, about 2.2 GB together, and runs it on your own computer, so the screenshots, your voice and your requests never leave it and it works with the internet off. Heffy checks the model's files against pinned SHA-256 hashes at every start, and switches to it only after the model has found the Save button on a sample screenshot. With this choice Heffy asks for no key and offers no cloud speech and no Live mode.
@@ -100,6 +104,14 @@ heffy-cli --brain ws://127.0.0.1:8799/v1/session --text "open Notepad"
 
 `heffy-cli doctor` tells you whether Heffy is ready and what to fix if it isn't, and `heffy-cli doctor --json` prints the same for scripts. `heffy-cli mcp` is Heffy's MCP server for coding agents, and `heffy-cli mcp --print-config --client claude` (or `codex`, `cursor`, `opencode`) prints the entry to add to the agent's config. [`skills/heffy/SKILL.md`](skills/heffy/SKILL.md) walks an agent through all of it.
 
+## How it is put together
+
+![Heffy architecture: the Windows app, the bundled local brain and the Rust clients](docs/assets/heffy-architecture.png)
+
+The Windows app (`heffy.exe`) runs a bundled Python brain on loopback and talks to it over one WebSocket protocol. The Rust client captures the screen, reads UI Automation and executes steps; the brain plans, runs the safety gate and talks to the model and speech providers you choose. Nothing is sent to us.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the component, safety-flow and install/update diagrams, both rendered and as Mermaid source. For the app internals see [`clients/windows-app/README.md`](clients/windows-app/README.md) and for the installer [`clients/windows/README.md`](clients/windows/README.md).
+
 ## Build it yourself
 
 You need Windows 10 or 11 x64, [Rust](https://rustup.rs) with the MSVC toolchain, the Windows SDK (it provides `rc.exe`, which puts the icon into the exe), and Python 3.13. Speech on your PC and the wake word need Python 3.12 or 3.13, so 3.13 is the safe choice. To build the installer you also need PowerShell 7.
@@ -113,7 +125,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -e ".[local-stt]"          # the brain, which the app starts from this environment
 $env:CARGO_TARGET_DIR = "C:\ft"
-cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app
+cargo build --locked --manifest-path clients/Cargo.toml -p freefall-app   # crate name still freefall-app; binary is heffy.exe
 C:\ft\debug\heffy.exe
 ```
 
@@ -137,4 +149,4 @@ Heffy is free and open source. If it is useful to you, you can sponsor its devel
 
 MIT, see [LICENSE](LICENSE). The licences of everything the installer ships are in [THIRD-PARTY-NOTICES.txt](clients/windows/packaging/THIRD-PARTY-NOTICES.txt), and the app opens the same file from About > Open-source licences.
 
-Heffy started as a fork of [Freefall](https://github.com/walidboulanouar/freefall) by Walid Boulanouar (MIT).
+Heffy began as a fork of Freefall by Walid Boulanouar (MIT).

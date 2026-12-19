@@ -8,6 +8,8 @@ Heffy 是一款 Windows 上的语音和屏幕助手。按住 Ctrl+Space，说出
 
 它免费开源，采用 MIT 许可证。更多介绍请见 [heffy.dev](https://heffy.dev)。
 
+![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+
 ## 适合谁用
 
 Heffy 适合整天在 Windows 应用里工作的人：与其点开五个窗口，不如直接说一句“打开我最近的那张发票，发给 Anna”。当你腾不出手、用鼠标不方便，或者只是不知道某个设置藏在哪里、想让人指给你看时，它也能帮上忙。在 Guide（引导）模式下，它完全不动手：只在屏幕上指出正确的位置并加以说明，由你自己去点击。
@@ -31,14 +33,14 @@ Heffy 会为所有用户安装到 `Program Files\Heffy`，并在开始菜单中�
 
 升级或卸载时，安装程序会尝试在它所在的 Windows 会话中关闭已安装的 Heffy。如果 Heffy 仍在运行，Windows 可能会请你手动关闭它。
 
-Heffy 目前还不会自己检查更新。新版本会发布在 releases 页面上，直接覆盖安装旧版本时，你的设置和密钥都会保留。
+在 Settings > About 中按 Check now，或在托盘菜单中按 Check for updates 时，Heffy 会到 GitHub 检查新版本；如果保持开启，每天还会检查一次。它只下载用 Heffy 自己的更新密钥签名的版本，并在你退出 Heffy 或按 Restart 时安装，所以它从不自行重启。你也可以从 releases 页面直接覆盖安装新版本，设置和密钥都会保留。
 
 ## 它能做什么
 
 - **跟它说话。** 按住 Ctrl+Space，说出要做的事，然后松开。如果你的中文、日文或韩文输入法已经占用了 Ctrl+Space，Heffy 第一次启动时会改用 Ctrl+Shift+Space。这两个快捷键都可以在 Settings（设置）中修改。按 Alt+Shift+Space 会打开面板，你也可以在那里用打字的方式提出请求。
 - **叫它的名字。** 说“Heffy，打开浏览器”。全新安装时，首次运行的语音步骤里唤醒词选项默认已勾选，你可以当场取消勾选，也可以之后在 Settings > Voice 中关闭。在你完成这一步之前，什么都不会监听；没有连接大脑时，也什么都不会监听。监听期间，托盘图标上会显示一个红点，由你电脑上的一个小检测器等待名字出现，所以在你说出名字之前，任何内容都不会离开这台电脑。说“Heffy, stop”总能让它停下来。
 - **看到它在做什么。** 屏幕上有一个小伙伴（纸飞机或纸箭头，也可以不要，随你选），它会显示 Heffy 是在听、在思考还是在操作，并指向它即将点击的位置。当某一步需要你同意时，它会就地询问，而且只有你自己的鼠标点击才算回答。
-- **决定它能做多少。** 默认是 Dry-run（试运行）：Heffy 只显示它会点哪里，什么都不碰。Background（后台）模式只在你选定的一个应用里操作，同时你可以继续使用电脑上的其他部分。Drive（接管）模式会移动你真实的鼠标并打字，必须先在 Settings 中开启。Guide 只讲解和指示，从不动手。
+- **决定它能做多少。** 全新安装时，设置会问你一次：**Do it for me**（Background，推荐的默认模式）或 **Only show me**（Dry-run）。Background 模式只在你选定的一个应用里操作，同时你可以继续使用电脑上的其他部分。Dry-run 只显示它会点哪里，什么都不碰。Drive 模式会移动你真实的鼠标并打字，必须先在 Settings 中开启。Guide 只讲解和指示，从不动手。
 - **用你喜欢的模型。** 设置的第一步是连接大脑，Heffy 会先确认它能正常应答，再让你继续。它可以是你已经在付费的 ChatGPT 套餐（通过 Codex 应用登录），也可以是用你自己的密钥接入的 OpenRouter、OpenAI、Anthropic、Google Gemini、DeepSeek、Groq 或你自己的 OpenAI 兼容服务器，还可以是通过 Ollama 或 LM Studio 在你电脑上运行的模型，这种完全不需要密钥。
 - **决定你的声音发往哪里。** 在 Settings > Voice 中，你可以一次性下载一个语音模型（Parakeet、适用于俄语的 GigaAM、Canary 或 Whisper），之后你的语音就直接在这台电脑上转成文字，不需要联网。你也可以用自己的密钥使用 Groq、AssemblyAI、Deepgram、Gemini 或 OpenAI，或者使用你自己的语音服务器。如果大脑用的是 DeepSeek，又没有其他语音密钥，就由 DeepSeek 用大脑的密钥把你的语音转成文字。
 - **听到回答。** 回答会显示在屏幕上。如果你开启了语音回复，Heffy 还会用 Windows 的语音把回答读出来，按下说话快捷键或 Esc 就能让它停下。
@@ -116,5 +118,3 @@ Heffy 免费且开源。如果它对你有用，可以通过 GitHub Sponsors 赞
 ## 许可证
 
 MIT，见 [LICENSE](../../LICENSE)。安装包中附带的所有组件的许可证都在 [THIRD-PARTY-NOTICES.txt](../../clients/windows/packaging/THIRD-PARTY-NOTICES.txt) 中，应用里的 About > Open-source licences 打开的也是同一个文件。
-
-Heffy 最初是 Walid Boulanouar 的 [Freefall](https://github.com/walidboulanouar/freefall)（MIT）的一个分支。

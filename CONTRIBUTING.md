@@ -60,7 +60,7 @@ issue, never the whole job.
 ## Rules
 
 1. **Tests stay offline.** No network, no real screen injection. Use `providers/fake.py`, `decide/fake.py`, `httpx.MockTransport` and synthetic frames.
-2. **Dry-run stays the default.** Anything that injects input must go through `act/executor.py`, the safety gate and the kill switch.
+2. **Dry-run stays the safe planning mode.** On a new install, setup recommends Background (an acting mode) after the user's OK; `heffy-cli` still defaults to Dry-run. Anything that injects input must go through `act/executor.py`, the safety gate and the kill switch.
 3. **No vendor SDKs.** Provider adapters use httpx directly and follow `providers/base.py` (`create(model, config)`, set `self.timing`, never put keys in errors).
 4. **No remote telemetry or analytics,** ever. Local JSONL only.
 5. **Pin exact versions** for any new dependency and explain why it is needed.
@@ -81,9 +81,15 @@ Implement `decide/base.py`'s `Decider` protocol in `decide/<name>.py` with `crea
 
 The Windows and Linux clients are Rust, in `clients/` (shared core plus one
 crate per OS); every test runs on any OS with fake backends:
-`make test-clients`. The wire protocol is `protocol/freefall-protocol.v1.json`;
-change it first, then the brain and the clients (`make test-protocol`). Layout,
-technology choice and the first tasks per OS: `clients/MONOREPO.md`.
+`make test-clients`. The wire protocol is `protocol/freefall-protocol.v1.json`
+(technical filename; rename tracked in `BRANDING-TASKS.md`); change it first, then
+the brain and the clients (`make test-protocol`). Layout, technology choice and
+the first tasks per OS: `clients/MONOREPO.md`, architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+Internal source names are still `freefall`: the Python package (`src/freefall`),
+the `freefall-*` Cargo crates and `FREEFALL_*` environment variables. They are
+kept as-is in this public branding pass and will be renamed in one mechanical
+change; see [`BRANDING-TASKS.md`](BRANDING-TASKS.md).
 
 ## Style
 

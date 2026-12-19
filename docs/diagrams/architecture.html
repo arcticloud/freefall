@@ -1,0 +1,103 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<link rel="stylesheet" href="diag.css">
+<style>
+.arch{position:relative;display:grid;grid-template-columns:1fr 44px 1fr 44px 1fr;gap:0;align-items:stretch;margin-bottom:18px}
+.col{display:flex;flex-direction:column;gap:12px}
+.colhead{display:flex;align-items:center;gap:10px;padding:0 4px 2px}
+.colhead h2{font-size:23px;letter-spacing:-.03em;font-weight:670;margin:0}
+.colhead .mono{margin-left:auto}
+.stack{display:grid;gap:10px}
+.external{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:6px}
+.external .card{background:#fbfbf8;border-style:dashed}
+.external h3{font-size:16px}
+.external ul{grid-template-columns:1fr 1fr;display:grid;gap:6px 16px}
+</style></head>
+<body>
+<div class="hdr">
+  <div class="mark"></div><h1>Heffy architecture</h1>
+  <div class="pills"><span class="pill pk">Windows 10/11</span><span class="pill">Rust + Python</span><span class="pill">MIT · 0.2.4</span></div>
+</div>
+<p class="sub">One desktop app, one bundled local brain, one wire protocol · no telemetry</p>
+
+<div class="arch">
+  <div class="col">
+    <div class="colhead"><h2>Heffy app</h2><span class="mono">heffy.exe · Windows</span></div>
+    <div class="stack">
+      <div class="card"><h3>Desktop UI (WebView2)</h3><p>Onboarding · panel · Settings · History · model &amp; voice pickers</p></div>
+      <div class="card"><h3>Companion &amp; controls</h3><ul>
+        <li><b>Hotkeys:</b> Ctrl+Space talk, Alt+Shift+Space panel</li>
+        <li><b>Overlay:</b> paper plane, pointer, confirm card (real mouse click only)</li>
+        <li><b>Tray:</b> Start menu, wake indicator, <b>Open Heffy when I sign in</b></li>
+      </ul></div>
+      <div class="card"><h3>Local trust &amp; secrets</h3><ul>
+        <li>Keys in <b>Windows Credential Manager</b> (<span class="mono">dev.heffy.app/…</span>)</li>
+        <li>Safety settings mirrored in a DPAPI-protected blob</li>
+        <li>Brain started with an allow-listed environment, kill-on-close job</li>
+      </ul></div>
+      <div class="card"><h3>Update helper</h3><p>Waiter copy of <span class="mono">heffy.exe</span> holds staged files, verifies again, runs <span class="mono">msiexec</span>.</p></div>
+    </div>
+  </div>
+
+  <div class="arrow">→</div>
+
+  <div class="col">
+    <div class="colhead"><h2>Local brain</h2><span class="mono">Python 3.13 · bundled</span></div>
+    <div class="stack">
+      <div class="card"><h3>Session server</h3><p>Loopback WebSocket <span class="mono">/v1/session</span> · one task store · one acting turn at a time</p></div>
+      <div class="card"><h3>Planner loop</h3><p>Screenshot + app text + history → model proposes next command → verify progress → repeat</p></div>
+      <div class="card"><h3>Safety gate</h3><ul>
+        <li><b>Allow / confirm / deny</b> on every command</li>
+        <li>Hard deny rules · always-confirm floor · risk score</li>
+        <li>Acting lock, kill switch, fresh-frame checks</li>
+      </ul></div>
+      <div class="card"><h3>Voice &amp; local models</h3><p>Local STT (Parakeet, GigaAM, Canary, Whisper) · wake word · Windows TTS · Qwen3-VL 2B option</p></div>
+      <div class="card"><h3>Fast path &amp; agents</h3><p>Simple commands without a model · routines · MCP server · <span class="mono">heffy-cli</span></p></div>
+    </div>
+  </div>
+
+  <div class="arrow">→</div>
+
+  <div class="col">
+    <div class="colhead"><h2>Clients &amp; I/O</h2><span class="mono">Rust core + backends</span></div>
+    <div class="stack">
+      <div class="card"><h3>Capture &amp; elements</h3><ul>
+        <li>Monitor or one bound app</li>
+        <li>Windows UI Automation tree: names, roles, bounds</li>
+        <li>Frames must be fresh in acting modes</li>
+      </ul></div>
+      <div class="card"><h3>Privacy before upload</h3><p>Password fields painted black via UI Automation; if it cannot tell where one is, the frame is not sent.</p></div>
+      <div class="card"><h3>Modes &amp; input</h3><ul>
+        <li><b>Dry-run:</b> plan only, post nothing</li>
+        <li><b>Guide:</b> point &amp; explain, never act</li>
+        <li><b>Background:</b> act inside one app, pointer stays free</li>
+        <li><b>Drive:</b> real mouse + keyboard, consent required</li>
+      </ul></div>
+      <div class="card"><h3>Other clients</h3><p><span class="mono">heffy-cli</span> for scripts · <span class="mono">heffy-cli mcp</span> for coding agents · Linux/macOS clients in repo</p></div>
+    </div>
+  </div>
+</div>
+
+<div class="external">
+  <div class="card"><h3>External boundary — model providers (your choice)</h3>
+    <ul>
+      <li>ChatGPT plan via Codex</li><li>OpenRouter · OpenAI</li>
+      <li>Anthropic · Gemini</li><li>DeepSeek · Groq</li>
+      <li>Ollama / LM Studio (local)</li><li>Your OpenAI-compatible server</li>
+    </ul>
+    <p style="margin-top:9px">Only the provider you picked receives the screenshot, your voice (unless local STT), and the app's element text.</p>
+  </div>
+  <div class="card"><h3>What stays on this PC</h3>
+    <ul>
+      <li><span class="mono">%APPDATA%\Heffy</span> settings</li><li><span class="mono">%LOCALAPPDATA%\Heffy</span> history, logs, updates</li>
+      <li><span class="mono">%USERPROFILE%\.heffy</span> brain data, models</li><li>Credential Manager keys</li>
+      <li>30-day app notes</li><li>History stores text lengths, not text</li>
+    </ul>
+  </div>
+</div>
+
+<div class="foot">
+  <span><span class="dot"></span>Wire contract: WebSocket JSON Schema v1 · loopback <span style="text-transform:none">/v1/session</span></span>
+  <span>No accounts · no telemetry · MIT</span>
+</div>
+</body></html>

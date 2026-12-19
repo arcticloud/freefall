@@ -8,6 +8,8 @@ Heffy는 Windows용 음성·화면 어시스턴트입니다. Ctrl+Space를 누�
 
 MIT 라이선스로 공개된 무료 오픈 소스입니다. 자세한 내용은 [heffy.dev](https://heffy.dev)에서 볼 수 있습니다.
 
+![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+
 ## 누구를 위한 앱인가요
 
 Heffy는 하루 종일 Windows 앱에서 일하면서, 창 다섯 개를 클릭해 다니는 대신 "내 최근 청구서를 열어서 Anna에게 보내 줘"라고 말하고 싶은 사람을 위한 앱입니다. 손이 바쁠 때, 마우스를 쓰기 어려울 때, 혹은 어떤 설정이 어디 있는지 몰라서 누가 알려 줬으면 할 때도 도움이 됩니다. Guide(가이드) 모드에서는 아무 작업도 하지 않습니다. 화면에서 올바른 위치를 가리키며 설명만 하고, 클릭은 사용자가 직접 합니다.
@@ -31,14 +33,14 @@ Heffy는 모든 사용자용으로 `Program Files\Heffy`에 설치되고, 시작
 
 업그레이드하거나 제거할 때 설치 프로그램은 자신이 실행 중인 Windows 세션에서 설치된 Heffy를 닫으려고 합니다. 그래도 Heffy가 계속 실행 중이면 Windows가 직접 닫으라고 요청할 수 있습니다.
 
-Heffy는 아직 스스로 업데이트를 확인하지 않습니다. 새 버전은 릴리스 페이지에 올라오며, 이전 버전 위에 설치하면 설정과 키가 그대로 유지됩니다.
+Settings > About의 Check now 또는 트레이 메뉴의 Check for updates를 누르면 Heffy가 GitHub에서 새 버전을 확인하며, 켜 두면 하루에 한 번 확인합니다. Heffy 자체 업데이트 키로 서명된 버전만 내려받고, Heffy를 종료하거나 Restart를 누를 때 설치하므로 스스로 재시작하지 않습니다. 릴리스 페이지에서 새 버전을 이전 버전 위에 설치해도 설정과 키는 그대로 유지됩니다.
 
 ## 할 수 있는 일
 
 - **말로 시키기.** Ctrl+Space를 누른 채 할 일을 말하고 키에서 손을 뗍니다. 사용 중인 중국어, 일본어 또는 한국어 입력기가 이미 Ctrl+Space를 쓰고 있다면, Heffy는 처음 실행할 때 Ctrl+Shift+Space를 고릅니다. 두 단축키 모두 Settings(설정)에서 바꿀 수 있습니다. Alt+Shift+Space를 누르면 패널이 열리고, 거기서 말하는 대신 요청을 입력할 수도 있습니다.
 - **이름으로 부르기.** "Heffy, 브라우저 열어 줘"라고 말해 보세요. 새로 설치하면 첫 실행의 음성 단계에서 호출어(wake word) 체크박스가 선택되어 있으며, 그 자리에서 선택을 해제하거나 나중에 Settings > Voice에서 끌 수 있습니다. 이 단계를 마치기 전에는 아무것도 듣지 않고, 두뇌가 연결되지 않은 동안에도 아무것도 듣지 않습니다. 듣는 동안에는 트레이 아이콘에 빨간 점이 표시되고 PC에 있는 작은 감지기가 이름을 기다리기 때문에, 이름을 말하기 전에는 아무것도 컴퓨터 밖으로 나가지 않습니다. "Heffy, stop"이라고 하면 언제든 멈춥니다.
 - **무엇을 하는지 보기.** 화면의 작은 동반자(종이비행기, 종이 화살표, 또는 아예 없음 중에서 고를 수 있습니다)가 Heffy가 듣고 있는지, 생각 중인지, 작업 중인지 보여 주고, 곧 클릭할 위치를 가리킵니다. 어떤 단계에 사용자의 확인이 필요하면 그 자리에서 묻고, 대답으로는 사용자가 직접 한 마우스 클릭만 받아들입니다.
-- **얼마나 맡길지 정하기.** 기본값은 Dry-run(시험 실행)입니다. Heffy는 어디를 클릭할지 보여 주기만 하고 아무것도 건드리지 않습니다. Background(백그라운드)는 사용자가 고른 앱 하나 안에서만 작업하므로, 그동안 PC의 나머지 부분을 계속 쓸 수 있습니다. Drive(직접 조작)는 실제 마우스를 움직이고 입력도 하며, 먼저 Settings에서 켜야 합니다. Guide는 설명하고 가리키기만 할 뿐 직접 작업하지는 않습니다.
+- **얼마나 맡길지 정하기.** 새로 설치하면 설정에서 한 번 물어봅니다: **Do it for me**(Background, 권장 기본값) 또는 **Only show me**(Dry-run). Background는 사용자가 고른 앱 하나 안에서만 작업하므로, 그동안 PC의 나머지 부분을 계속 쓸 수 있습니다. Dry-run은 어디를 클릭할지 보여 주기만 하고 아무것도 건드리지 않습니다. Drive는 실제 마우스를 움직이고 입력도 하며, 먼저 Settings에서 켜야 합니다. Guide는 설명하고 가리키기만 할 뿐 직접 작업하지는 않습니다.
 - **원하는 모델 쓰기.** 설정의 첫 단계에서 두뇌를 연결하며, 다음 단계로 넘어가기 전에 Heffy가 그 두뇌가 응답하는지 확인합니다. 이미 요금을 내고 있는 ChatGPT 요금제를 Codex 앱으로 로그인해서 쓸 수도 있고, OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek, Groq 또는 직접 운영하는 OpenAI 호환 서버를 자신의 키로 쓸 수도 있습니다. Ollama나 LM Studio로 PC에서 실행하는 모델도 쓸 수 있는데, 이 경우에는 키가 전혀 필요 없습니다.
 - **음성을 보낼 곳 정하기.** Settings > Voice에서 음성 모델(Parakeet, 러시아어용 GigaAM, Canary 또는 Whisper)을 한 번 내려받아 두면, 그때부터는 인터넷 없이 이 컴퓨터에서 바로 음성이 텍스트로 바뀝니다. 자신의 키로 Groq, AssemblyAI, Deepgram, Gemini 또는 OpenAI를 쓰거나, 직접 운영하는 음성 서버를 쓸 수도 있습니다. 두뇌가 DeepSeek이고 다른 음성용 키가 없으면, DeepSeek이 두뇌의 키로 음성을 텍스트로 바꿉니다.
 - **답 듣기.** 답은 화면에 표시됩니다. 음성 답변을 켜면 Heffy가 Windows 음성으로 읽어 주기도 하며, 말하기 단축키나 Esc를 누르면 읽기를 멈춥니다.
@@ -116,5 +118,3 @@ Heffy는 무료 오픈 소스입니다. 유용하게 쓰고 있다면 GitHub Spo
 ## 라이선스
 
 MIT입니다. [LICENSE](../../LICENSE)를 참고하세요. 설치 파일에 포함된 모든 구성 요소의 라이선스는 [THIRD-PARTY-NOTICES.txt](../../clients/windows/packaging/THIRD-PARTY-NOTICES.txt)에 있으며, 앱의 About > Open-source licences에서도 같은 파일을 열 수 있습니다.
-
-Heffy는 Walid Boulanouar의 [Freefall](https://github.com/walidboulanouar/freefall)(MIT)을 포크해서 시작되었습니다.

@@ -8,6 +8,8 @@ Heffy ist ein Sprach- und Bildschirmassistent für Windows. Du hältst Ctrl+Spac
 
 Heffy ist kostenlos und Open Source unter der MIT-Lizenz. Mehr darüber erfährst du auf [heffy.dev](https://heffy.dev).
 
+![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+
 ## Für wen es gedacht ist
 
 Heffy ist für Leute, die den ganzen Tag in Windows-Apps verbringen und lieber sagen „öffne meine letzte Rechnung und schick sie an Anna“, als sich dafür durch fünf Fenster zu klicken. Es hilft auch, wenn du gerade die Hände nicht frei hast, wenn dir die Maus schwerfällt oder wenn du einfach nicht weißt, wo eine Einstellung steckt, und dir jemand die Stelle zeigen soll. Im Modus Guide handelt es überhaupt nicht selbst: Es zeigt auf die richtige Stelle auf dem Bildschirm und erklärt sie, und klicken tust du selbst.
@@ -31,14 +33,14 @@ Heffy wird für alle Benutzer in `Program Files\Heffy` installiert und legt **He
 
 Bei einem Upgrade oder einer Deinstallation versucht der Installer, das installierte Heffy in der Windows-Sitzung zu schließen, in der er selbst läuft. Wenn Heffy danach noch läuft, bittet Windows dich womöglich, es zu schließen.
 
-Heffy sucht noch nicht selbst nach Updates. Neue Versionen erscheinen auf der Releases-Seite, und wenn du eine davon über die alte Version installierst, bleiben deine Einstellungen und Schlüssel erhalten.
+Heffy sucht auf GitHub nach einer neuen Version, wenn du in Settings > About (Info) auf Check now klickst oder im Tray-Menü auf Check for updates, und einmal am Tag, wenn du das eingeschaltet lässt. Es lädt nur eine Version herunter, die mit Heffys eigenem Update-Schlüssel signiert ist, und installiert sie, wenn du Heffy beendest oder auf Restart drückst – von selbst startet es nie neu. Du kannst eine neue Version auch von der Releases-Seite über die alte installieren; Einstellungen und Schlüssel bleiben erhalten.
 
 ## Was es kann
 
 - **Sprich mit ihm.** Halte Ctrl+Space gedrückt, sag, was zu tun ist, und lass los. Wenn deine chinesische, japanische oder koreanische Eingabemethode Ctrl+Space schon belegt, nimmt Heffy beim ersten Start stattdessen Ctrl+Shift+Space. Beide Tastenkürzel kannst du in Settings ändern. Alt+Shift+Space öffnet das Panel, in dem du deine Anfrage auch eintippen kannst.
 - **Ruf es beim Namen.** Sag „Heffy, öffne den Browser“. Bei einer Neuinstallation ist das Kästchen für das Aktivierungswort im Sprachschritt der Ersteinrichtung schon angehakt. Du kannst den Haken dort entfernen oder die Funktion später unter Settings > Voice ausschalten. Nichts hört zu, bevor du diesen Schritt abgeschlossen hast, und nichts hört zu, solange kein Gehirn verbunden ist. Während Heffy zuhört, zeigt das Symbol im Infobereich der Taskleiste einen roten Punkt, und ein kleiner Detektor auf deinem PC wartet auf den Namen. Bevor du ihn sagst, verlässt also nichts den Computer. „Heffy, stop“ hält es immer an.
 - **Sieh, was es gerade tut.** Ein kleiner Begleiter auf dem Bildschirm (ein Papierflieger, ein Papierpfeil oder gar keiner, ganz wie du willst) zeigt, ob Heffy zuhört, nachdenkt oder arbeitet, und deutet auf die Stelle, die es gleich anklicken wird. Wenn ein Schritt dein OK braucht, fragt es genau dort, und als Antwort zählt nur dein eigener Mausklick.
-- **Bestimme, wie viel es darf.** Standard ist Dry-run (Probelauf): Heffy zeigt, wo es klicken würde, und fasst nichts an. Background arbeitet in einer App, die du auswählst, während du den Rest des PCs ganz normal weiterbenutzt. Drive bewegt deine echte Maus und tippt, und diesen Modus musst du vorher in Settings einschalten. Guide erklärt und zeigt, handelt aber nie selbst.
+- **Bestimme, wie viel es darf.** Bei einer Neuinstallation fragt die Einrichtung einmal: **Do it for me** (Background, die empfohlene Standardeinstellung) oder **Only show me** (Dry-run). Background arbeitet in einer App, die du auswählst, während du den Rest des PCs ganz normal weiterbenutzt. Dry-run zeigt, wo es klicken würde, und fasst nichts an. Drive bewegt deine echte Maus und tippt, und diesen Modus musst du vorher in Settings einschalten. Guide erklärt und zeigt, handelt aber nie selbst.
 - **Nimm das Modell, das du magst.** Im ersten Schritt der Einrichtung verbindest du ein Gehirn, und Heffy prüft, ob es antwortet, bevor es weitergeht. Das kann der ChatGPT-Tarif sein, den du sowieso schon bezahlst, angemeldet über die Codex-App. Es kann auch OpenRouter, OpenAI, Anthropic, Google Gemini, DeepSeek, Groq oder dein eigener OpenAI-kompatibler Server mit deinem eigenen Schlüssel sein, oder ein Modell, das über Ollama oder LM Studio auf deinem PC läuft und gar keinen Schlüssel braucht.
 - **Bestimme, wohin deine Stimme geht.** Unter Settings > Voice kannst du einmalig ein Sprachmodell herunterladen (Parakeet, GigaAM für Russisch, Canary oder Whisper). Ab dann wird deine Stimme direkt auf diesem Computer zu Text, ohne Internet. Du kannst auch Groq, AssemblyAI, Deepgram, Gemini oder OpenAI mit deinem Schlüssel nutzen oder deinen eigenen Sprachserver. Wenn dein Gehirn DeepSeek ist und du keinen anderen Schlüssel für die Spracherkennung hast, macht DeepSeek mit dem Schlüssel des Gehirns aus deiner Stimme Text.
 - **Hör dir die Antwort an.** Antworten erscheinen auf dem Bildschirm. Wenn du gesprochene Antworten einschaltest, liest Heffy sie zusätzlich mit einer Windows-Stimme vor. Mit dem Sprech-Tastenkürzel oder mit Esc brichst du das Vorlesen ab.
@@ -116,5 +118,3 @@ Heffy ist kostenlos und Open Source. Wenn es dir nützt, kannst du seine Entwick
 ## Lizenz
 
 MIT, siehe [LICENSE](../../LICENSE). Die Lizenzen von allem, was der Installer mitliefert, stehen in [THIRD-PARTY-NOTICES.txt](../../clients/windows/packaging/THIRD-PARTY-NOTICES.txt), und die App öffnet dieselbe Datei unter About > Open-source licences.
-
-Heffy ist als Fork von [Freefall](https://github.com/walidboulanouar/freefall) von Walid Boulanouar (MIT) entstanden.

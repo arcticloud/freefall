@@ -1,14 +1,20 @@
 #!/bin/sh
-# Install Freefall, the open-source voice and screen agent, in one line:
+# LEGACY installer for the upstream macOS/Linux builds, kept for reference.
+# Heffy's current public preview is Windows-only; install it with:
+#   irm https://raw.githubusercontent.com/arcticloud/heffy/main/scripts/install.ps1 | iex
+# (see README.md). The asset names below are the legacy Freefall names and
+# the FREEFALL_* variables are kept for compatibility; Heffy has no public
+# macOS/Linux build yet.
 #
-#   curl -fsSL https://walidboulanouar.github.io/freefall/install.sh | sh
+# Legacy one-line install:
+#   curl -fsSL https://arcticloud.github.io/heffy/install.sh | sh
 #
 # macOS 14+: downloads Freefall-macOS.dmg from the latest release of
-# https://github.com/walidboulanouar/freefall, checks it against SHA256SUMS from the same release, copies
+# https://github.com/arcticloud/heffy, checks it against SHA256SUMS from the same release, copies
 # Freefall.app to /Applications (or ~/Applications when /Applications is not
 # writable), clears the download quarantine flag on that app only, and opens it.
 # Linux: puts the AppImage in ~/.local/bin/freefall after the same check.
-# Windows: prints the MSI link.
+# Windows: prints the legacy MSI link.
 #
 # A checksum that is missing or does not match stops the script before
 # anything is mounted or installed. It never uses sudo.
@@ -20,7 +26,7 @@
 #   FREEFALL_OS, FREEFALL_ARCH   override uname (tests)
 set -eu
 
-REPO='walidboulanouar/freefall'
+REPO='arcticloud/heffy'
 DMG_NAME=Freefall-macOS.dmg
 APPIMAGE_NAME=Freefall-linux-x86_64.AppImage
 MSI_NAME=Freefall-windows-x64.msi
@@ -175,7 +181,7 @@ main() {
       say "  $BASE/$MSI_NAME"
       say "Check it against $BASE/$SUMS_NAME"
       ;;
-    *) fail "no Freefall build for $os" ;;
+    *) fail "no legacy Freefall/Heffy build for $os" ;;
   esac
 }
 
