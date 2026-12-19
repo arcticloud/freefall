@@ -598,6 +598,7 @@ def build(
     team_id: str | None,
     published: str,
     allow_unsigned: bool = False,
+    mirrors: list[str] | None = None,
 ) -> bytes:
     if not update.SEMVER.fullmatch(version):
         raise Refused(f"{version!r} is not a version like 0.3.0.")
@@ -619,6 +620,18 @@ def build(
         "notes_url": f"https://github.com/{update.FEED_REPO}/releases/tag/v{version}",
         "assets": assets,
     }
+    if mirrors:
+        # Optional fallback download URLs for the installer; signed with the
+        # rest of the manifest. Must pass the same host and egress rules.
+        for mirror in mirrors:
+            if (
+                not isinstance(mirror, str)
+                or not mirror
+                or any(c.isspace() for c in mirror)
+                or not mirror.startswith(("https://", "http://"))
+            ):
+                raise Refused(f"Each --mirror must be a full http(s) URL, got {mirror!r}.")
+        manifest["mirrors"] = list(mirrors)
     return (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
@@ -652,7 +665,7 @@ def sign(args) -> list[Path]:
         if v
     }
     published = args.published or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    raw = build(args.version, files, args.publisher, args.team_id, published, args.allow_unsigned)
+    raw = build(args.version, files, args.publisher, args.team_id, published, args.allow_unsigned, args.mirror)
     if not args.allow_other_checkout:
         check_source(args.version)
     key = load_private(Path(args.key))
@@ -745,6 +758,13 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--keys", help="the key list to check against (default: src/heffy/update_keys.json)")
     s.add_argument("--allow-unlisted-key", action="store_true", help="sign with a key the key list lacks (tests)")
     s.add_argument("--published", help="the release time, UTC, like 2026-12-20T10:00:00Z (default: now)")
+    s.add_argument(
+        "--mirror",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="optional fallback URL of the installer file, signed into the manifest (up to 4)",
+    )
     s.add_argument("--out", required=True, help="the folder for heffy-update.json and its .sig")
     args = p.parse_args(argv)
     try:
