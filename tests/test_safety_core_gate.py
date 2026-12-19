@@ -148,7 +148,7 @@ def test_opening_notes_completes_with_zero_confirmations():
     assert asked == []
 
 
-@pytest.mark.parametrize("title", ["Delete", "Send", "Pay", "Empty Recycle Bin"])
+@pytest.mark.parametrize("title", ["Delete", "Send", "Pay", "Empty Recycle Bin", "Cancel subscription"])
 def test_a_harmless_request_keeps_the_floor_for_a_dangerous_control(title, monkeypatch):
     as_brain_host(monkeypatch, "windows")
     gate = SafetyGate(LocalDecider(), platform="windows")
@@ -159,6 +159,22 @@ def test_a_harmless_request_keeps_the_floor_for_a_dangerous_control(title, monke
             context="Task: open the page",
             targets=[{"role": "button", "title": title}],
             request="open the page",
+        )
+    )
+    assert v.action == "confirm", (title, v)
+
+
+@pytest.mark.parametrize("title", ["Удалить", "Отправить", "Оплатить"])
+def test_a_harmless_russian_request_keeps_the_floor_for_a_dangerous_button(title, monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    gate = SafetyGate(LocalDecider(), platform="windows")
+    cmd = parse_line("click 4 6")
+    v = asyncio.run(
+        gate.assess(
+            cmd,
+            context="Task: открой страницу",
+            targets=[{"role": "button", "title": title}],
+            request="открой страницу",
         )
     )
     assert v.action == "confirm", (title, v)

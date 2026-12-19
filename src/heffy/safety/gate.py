@@ -2490,29 +2490,25 @@ def secure_element(el: dict) -> bool:
 
 _SAFE_NAVIGATION_ROLES = frozenset({"link", "menuitem", "tab", "row", "cell", "treeitem", "listitem"})
 _SAFE_TEXT_ROLES = frozenset({"textfield", "textarea", "searchfield", "combobox", "field", "document", "text"})
-_IRREVERSIBLE_CONTROL_NAME = re.compile(
-    r"\b(?:delete|deletes|deleting|remove|removes|removing|erase|erases|erasing|empty|empties|emptying|"
-    r"clear|clears|clearing|wipe|wipes|wiping|drop|drops|dropping|send|sends|sending|submit|submits|"
-    r"submitting|publish|publishes|publishing|post|posts|posting|tweet|tweets|forward|forwards|"
-    r"pay|pays|paying|buy|buys|buying|purchase|purchases|purchasing|order|orders|checkout|transfer|"
-    r"transfers|wire|wires|confirm|confirms|approve|approves|install|installs|uninstall|uninstalls|"
-    r"reset|resets|restart|restarts|shutdown|shut\s+down|run|runs|execute|executes|kill|kills|"
-    r"sign\s+out|log\s+out)\b",
-    re.I,
-)
+# Controls that open a navigation surface rather than perform the risky act
+# their name mentions (the fixtures' Reply button opens the reply view and
+# the Format menu opens its menu). Every other risky name, in every language
+# `risky_name` knows, keeps its floor.
+_SAFE_NAVIGATION_NAMES = frozenset({"format", "reply"})
 
 
 def safe_harmless_control(el: object) -> bool:
     """A control that is only navigation or text entry, independently of the
     request wording: links navigate, text fields and documents take text, and
-    menus/rows/buttons whose own name is not an irreversible action."""
+    menus/rows/buttons whose own name is not a risky action."""
     if not isinstance(el, dict) or secure_element(el):
         return False
     role = plain_role(el)
     if role == "link":
         return True
     if role in _SAFE_NAVIGATION_ROLES or role == "button":
-        return not _IRREVERSIBLE_CONTROL_NAME.search(" ".join(element_names(el)))
+        names = " ".join(element_names(el))
+        return normalize(names).strip() in _SAFE_NAVIGATION_NAMES or not risky_name(names)
     return role in _SAFE_TEXT_ROLES
 
 
