@@ -166,16 +166,25 @@ def _is_url_field(name: str) -> bool:
 def _origin_url(value: str) -> str:
     """Scheme, host and port only: no userinfo, path, query or fragment."""
     text = value.strip()
+    marker_host = None
+    parsed = text
+    if _MASK in parsed:
+        # An already-redacted bracketed host (e.g. https://[redacted].example.com)
+        # is mistaken for an invalid IPv6 literal by urlsplit.
+        marker_host = "redacted-marker"
+        parsed = parsed.replace(_MASK, marker_host)
     try:
-        parts = urlsplit(text)
+        parts = urlsplit(parsed)
         host = parts.hostname
         port = parts.port
     except ValueError:
         return "[url]"
     if not parts.scheme or not host:
         return "[url]"
+    if marker_host is not None:
+        host = host.replace(marker_host, _MASK)
     shown = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    return f"{parts.scheme}://{shown}{f':{port}' if port else ''}"
+    return redact(f"{parts.scheme}://{shown}{f':{port}' if port else ''}")
 
 
 def local_data_dir() -> Path:
@@ -343,7 +352,7 @@ def _is_reparse(info: os.stat_result) -> bool:
     return bool(getattr(info, "st_file_attributes", 0) & _FILE_ATTRIBUTE_REPARSE_POINT)
 
 
-def _trusted_root(root: Path) -> Path | None:
+def _trusted_root(root: Path) -> tuple[Path, os.stat_result] | None:
     """A real directory whose whole ancestor chain is free of links/junctions."""
     for node in (root, *root.parents):
         try:
@@ -352,7 +361,13 @@ def _trusted_root(root: Path) -> Path | None:
             return None
         if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
             return None
-    return root
+    try:
+        info = root.lstat()
+    except OSError:
+        return None
+    if not stat.S_ISDIR(info.st_mode) or _is_reparse(info):
+        return None
+    return root, info
 
 
 def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
@@ -387,8 +402,22 @@ def _parent_folders_safe(root: Path, path: Path) -> bool:
     return True
 
 
-def _open_under_root(root: Path, expected: Path) -> int | None:
-    """Open `expected` by walking verified directory handles from `root`."""
+def _fd_location(fd: int) -> str | None:
+    """The opened handle's location, when the OS can report it."""
+    if os.name == "nt":
+        return None
+    try:
+        return os.readlink(f"/proc/self/fd/{fd}")
+    except OSError:
+        return None
+
+
+def _same_location(left: str | os.PathLike[str], right: str | os.PathLike[str]) -> bool:
+    return os.path.normcase(os.path.normpath(str(left))) == os.path.normcase(os.path.normpath(str(right)))
+
+
+def _open_under_root(root: Path, expected: Path, root_stat: os.stat_result | None = None) -> int | None:
+    """Open `expected` by walking verified directory handles from the filesystem anchor."""
     try:
         parts = expected.relative_to(root).parts
     except ValueError:
@@ -399,17 +428,23 @@ def _open_under_root(root: Path, expected: Path) -> int | None:
     dir_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     file_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     file_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    file_flags |= getattr(os, "O_NONBLOCK", 0)
+    current: int | None = None
     try:
-        before = root.lstat()
-    except OSError:
-        return None
-    try:
-        current = os.open(root, dir_flags)
-    except OSError:
-        return None
-    try:
-        opened_root = os.fstat(current)
-        if not stat.S_ISDIR(opened_root.st_mode) or not _same_file(before, opened_root):
+        anchor = root.anchor or os.sep
+        current = os.open(anchor, dir_flags)
+        root_parts = root.parts
+        start = 1 if root_parts and root_parts[0] == anchor else 0
+        for part in root_parts[start:]:
+            try:
+                next_fd = os.open(part, dir_flags, dir_fd=current)
+            except OSError:
+                return None
+            os.close(current)
+            current = next_fd
+            if not stat.S_ISDIR(os.fstat(current).st_mode):
+                return None
+        if root_stat is not None and not _same_file(root_stat, os.fstat(current)):
             return None
         for part in parts[:-1]:
             try:
@@ -424,11 +459,133 @@ def _open_under_root(root: Path, expected: Path) -> int | None:
             return os.open(parts[-1], file_flags, dir_fd=current)
         except OSError:
             return None
+    except OSError:
+        return None
     finally:
+        if current is not None:
+            try:
+                os.close(current)
+            except OSError:
+                pass
+
+
+def _windows_file_details(handle) -> tuple[str | None, tuple[int, int] | None]:
+    """Final path and (attributes, reparse tag) for an open Windows handle."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class FILE_ATTRIBUTE_TAG_INFO(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
+    kernel32.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.GetFileInformationByHandleEx.restype = wintypes.BOOL
+    tag_info = FILE_ATTRIBUTE_TAG_INFO()
+    ok = kernel32.GetFileInformationByHandleEx(
+        wintypes.HANDLE(handle), 9, ctypes.byref(tag_info), ctypes.sizeof(tag_info)
+    )
+    attrs = (tag_info.FileAttributes, tag_info.ReparseTag) if ok else None
+
+    get_path = kernel32.GetFinalPathNameByHandleW
+    get_path.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+    get_path.restype = wintypes.DWORD
+    size = 260
+    final = None
+    for _ in range(32):
+        buf = ctypes.create_unicode_buffer(size)
+        needed = get_path(wintypes.HANDLE(handle), buf, size, 0)
+        if not needed:
+            break
+        if needed < size:
+            final = buf.value
+            break
+        size = needed + 1
+    return final, attrs
+
+
+def _windows_path_key(path: str) -> str:
+    text = path
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        text = text[4:]
+    return os.path.normcase(os.path.normpath(text))
+
+
+def _windows_open_anchored(root: Path, expected: Path) -> tuple[int, os.stat_result] | None:
+    """Validate the opened root/file handles' real locations on Windows."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create_file = kernel32.CreateFileW
+    create_file.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create_file.restype = ctypes.c_void_p
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    handle = create_file(str(root), 0x80, 1 | 2, None, 3, 0x02000000 | 0x00200000, None)
+    if not handle or handle in (-1, ctypes.c_void_p(-1).value):
+        return None
+    try:
+        root_path, root_attrs = _windows_file_details(handle)
+        if root_path is None or root_attrs is None:
+            return None
+        attrs, _tag = root_attrs
+        if not attrs & 0x10 or attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+        if _windows_path_key(root_path) != _windows_path_key(str(root)):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NONBLOCK", 0)
         try:
-            os.close(current)
+            fd = os.open(expected, flags)
         except OSError:
-            pass
+            return None
+        try:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_nlink", 1) > 1 or _is_reparse(opened):
+                os.close(fd)
+                return None
+            file_handle = msvcrt.get_osfhandle(fd)
+            file_path, file_attrs = _windows_file_details(file_handle)
+            if file_path is None or file_attrs is None:
+                os.close(fd)
+                return None
+            file_attributes, _file_tag = file_attrs
+            if file_attributes & (_FILE_ATTRIBUTE_REPARSE_POINT | 0x10):
+                os.close(fd)
+                return None
+            if _windows_path_key(file_path) != _windows_path_key(str(expected)):
+                os.close(fd)
+                return None
+            if not _within(Path(_windows_path_key(file_path)), Path(_windows_path_key(root_path))):
+                os.close(fd)
+                return None
+            return fd, opened
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
+    finally:
+        close_handle(handle)
 
 
 def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | None:
@@ -443,11 +600,27 @@ def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | N
     expected = _absolute(path)
     use_dir_fd = os.name != "nt" and os.open in getattr(os, "supports_dir_fd", set())
     for raw_root in roots:
-        root = _trusted_root(_absolute(raw_root))
-        if root is None or not expected.is_relative_to(root):
+        trusted = _trusted_root(_absolute(raw_root))
+        if trusted is None:
             continue
+        root, root_stat = trusted
+        if not expected.is_relative_to(root):
+            continue
+        if os.name == "nt":
+            opened = _windows_open_anchored(root, expected)
+            if opened is None:
+                continue
+            fd, info = opened
+            try:
+                return os.fdopen(fd, "rb"), info
+            except Exception:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                raise
         if use_dir_fd:
-            fd = _open_under_root(root, expected)
+            fd = _open_under_root(root, expected, root_stat)
             if fd is None:
                 continue
             try:
@@ -455,9 +628,8 @@ def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | N
                 if not stat.S_ISREG(opened.st_mode) or getattr(opened, "st_nlink", 1) > 1:
                     os.close(fd)
                     continue
-                real_root = Path(os.path.realpath(root))
-                real_path = Path(os.path.realpath(expected))
-                if not _within(real_path, real_root) or real_path.name.casefold() != expected.name.casefold():
+                location = _fd_location(fd)
+                if location is not None and not _same_location(location, expected):
                     os.close(fd)
                     continue
                 return os.fdopen(fd, "rb"), opened
@@ -478,7 +650,7 @@ def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | N
         if getattr(before, "st_nlink", 1) > 1:
             continue
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(expected, flags)
         except OSError:
@@ -496,12 +668,8 @@ def _open_input(path: Path, roots: list[Path]) -> tuple[Any, os.stat_result] | N
             if _is_reparse(after) or not _same_file(opened, after):
                 os.close(fd)
                 continue
-            real_root = Path(os.path.realpath(root))
-            real_path = Path(os.path.realpath(expected))
-            if not _within(real_path, real_root):
-                os.close(fd)
-                continue
-            if real_path.name.casefold() != expected.name.casefold():
+            location = _fd_location(fd)
+            if location is not None and not _same_location(location, expected):
                 os.close(fd)
                 continue
             return os.fdopen(fd, "rb"), opened
@@ -702,14 +870,34 @@ def _port_from_url(url: Any) -> int | None:
     return None
 
 
-def _control_endpoint() -> tuple[int, str] | None:
-    """Read and validate the Windows loopback control endpoint once."""
+_CONTROL_FILE = re.compile(r"^control-(\d+)\.json$")
+
+
+def _windows_home_private(home: Path) -> bool:
+    """Windows home ACL check before reading a control token from it."""
+    if sys.platform != "win32":
+        return True
+    try:
+        from ._win32 import home_directory_problem
+
+        return home_directory_problem(str(home)) is None
+    except Exception:
+        return False
+
+
+def _control_endpoint() -> tuple[int, int, str] | None:
+    """Read and validate the Windows control endpoint once.
+
+    Returns (brain_port, control_port, token): the filename names the brain's
+    WebSocket port while the JSON `port` is the ephemeral Windows control
+    channel used only to ask it for health.
+    """
     try:
         from .home import home_dir
     except Exception:
         return None
     home = _absolute(home_dir())
-    if _trusted_root(home) is None:
+    if _trusted_root(home) is None or not _windows_home_private(home):
         return None
     try:
         files = list(home.glob("control-*.json"))
@@ -717,11 +905,21 @@ def _control_endpoint() -> tuple[int, str] | None:
         return None
     found: list[tuple[float, Path]] = []
     for path in files:
-        try:
-            found.append((path.lstat().st_mtime, path))
-        except OSError:
+        match = _CONTROL_FILE.match(path.name)
+        if not match:
             continue
+        try:
+            brain_port = int(match.group(1))
+            mtime = path.lstat().st_mtime
+        except (OSError, ValueError):
+            continue
+        if 1 <= brain_port <= 65535:
+            found.append((mtime, path))
     for _, path in sorted(found, reverse=True):
+        match = _CONTROL_FILE.match(path.name)
+        if not match:
+            continue
+        brain_port = int(match.group(1))
         raw = _read_small(path, [home], 4096)
         if raw is None:
             continue
@@ -739,7 +937,7 @@ def _control_endpoint() -> tuple[int, str] | None:
                 and isinstance(token, str)
                 and 1 <= len(token) <= 512
             ):
-                return port, token
+                return brain_port, port, token
     return None
 
 
@@ -767,7 +965,7 @@ def _port_from_logs(logs_text: dict[str, str]) -> int | None:
 def _doctor_port(
     snapshot: dict[str, Any] | None,
     logs_text: dict[str, str] | None = None,
-    endpoint: tuple[int, str] | None = None,
+    endpoint: tuple[int, int, str] | None = None,
 ) -> int:
     if endpoint is not None:
         return endpoint[0]
@@ -848,7 +1046,7 @@ def _doctor_text(
     max_bytes: int | None = None,
     *,
     port: int | None = None,
-    endpoint: tuple[int, str] | None = None,
+    endpoint: tuple[int, int, str] | None = None,
 ) -> bytes:
     from . import doctor_report
 
@@ -858,7 +1056,7 @@ def _doctor_text(
     def ask(brain_port: int):
         if sys.platform == "win32":
             if endpoint is not None and endpoint[0] == brain_port:
-                answer = _windows_health(brain_port, endpoint[1])
+                answer = _windows_health(endpoint[1], endpoint[2])
             else:
                 answer = None
         else:
@@ -919,6 +1117,44 @@ def _log_candidates(roots: list[Path]) -> dict[str, list[Path]]:
     return candidates
 
 
+def _redact_password_records(text: str) -> str:
+    """Replace each complete quoted password value, including multiline records,
+    before the log is split into lines."""
+    out: list[str] = []
+    pos = 0
+    while True:
+        match = _PASSWORD_FIELD.search(text, pos)
+        if not match:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : match.end()])
+        if match.end() < len(text) and text[match.end()] in "\"'":
+            quote = text[match.end()]
+            index = match.end() + 1
+            closed = False
+            while index < len(text):
+                char = text[index]
+                if char == "\\":
+                    index += 2
+                    continue
+                if char == quote:
+                    closed = True
+                    index += 1
+                    break
+                index += 1
+            out.append(quote + _MASK + quote)
+            if closed:
+                pos = index
+            else:
+                newline = text.find("\n", match.end())
+                pos = len(text) if newline < 0 else newline
+                if pos < len(text) and text[pos - 1 : pos] == "\r":
+                    pass
+        else:
+            pos = match.end()
+    return "".join(out)
+
+
 def _tail_lines(handle, size: int, limit: int = LOG_LINE_LIMIT) -> list[str]:
     # Read a bounded tail of the file: earlier bytes cannot fit the 20 MB cap anyway.
     read_cap = max(MAX_TOTAL_BYTES * 2 + 64 * 1024, 64 * 1024)
@@ -930,6 +1166,7 @@ def _tail_lines(handle, size: int, limit: int = LOG_LINE_LIMIT) -> list[str]:
         newline = text.find("\n")
         if newline >= 0:
             text = text[newline + 1 :]
+    text = _redact_password_records(text)
     lines: deque[str] = deque(maxlen=limit)
     for line in text.splitlines():
         lines.append(line)
@@ -995,6 +1232,8 @@ def _logs_text(roots: list[Path]) -> dict[str, str]:
                 continue
             finally:
                 handle.close()
+            # Complete records were already masked above; redact each remaining line
+            # so large tails are not cut off by redact()'s per-text scan cap.
             safe = [_safe_task_log_line(line) for line in source_lines if not _ambiguous_password_record(line)]
             redacted_lines = [redact(line) for line in safe]
             if redacted_lines:

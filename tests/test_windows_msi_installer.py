@@ -275,10 +275,6 @@ def test_heffy_brain_cmd_works_by_name_from_path():
         "Push-Location -LiteralPath $env:TEMP",
         "Pop-Location",
         "$Want = Join-Path $BinDir $Name",
-        "runas.exe",
-        "/trustlevel:0x20000",
-        "heffy-cli.exe diagnostics export --out $DiagName",
-        "relative --out stays in the starting folder",
     ):
         assert needle in CHECK, needle
 

@@ -12,6 +12,7 @@ import socket
 import subprocess
 import time
 import sys
+import uuid
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -36,6 +37,7 @@ def private_env(tmp_path):
         XDG_CONFIG_HOME=str(tmp_path / "xdg-config"),
         TEMP=str(temp),
         TMP=str(temp),
+        HEFFY_KEYCHAIN_SERVICE=f"dev.heffy.test-cli-{uuid.uuid4().hex}",
         PYTHONUTF8="1",
     )
     return env
@@ -109,6 +111,7 @@ def run_cli(args, env, tmp_path):
         "XDG_CONFIG_HOME",
         "TEMP",
         "TMP",
+        "HEFFY_KEYCHAIN_SERVICE",
         "PYTHONUTF8",
     }
     lines = ["@echo off"]

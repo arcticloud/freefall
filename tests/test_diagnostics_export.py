@@ -36,6 +36,7 @@ def fake_home(tmp_path, monkeypatch):
     from heffy import config as config_module
 
     home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
     local = tmp_path / "local"
     (local / "Heffy" / "logs").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
@@ -48,6 +49,7 @@ def fake_home(tmp_path, monkeypatch):
         if name.startswith("HEFFY_"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("HEFFY_DATA_DIR", str(home / ".heffy"))
+    monkeypatch.setenv("HEFFY_KEYCHAIN_SERVICE", f"dev.heffy.test-{tmp_path.name}")
     cwd_config = tmp_path / "heffy.toml"
     user_config = home / ".config" / "heffy" / "config.toml"
     monkeypatch.setattr(config_module, "CWD_CONFIG", cwd_config)
@@ -55,6 +57,7 @@ def fake_home(tmp_path, monkeypatch):
     from heffy import home as home_module
 
     monkeypatch.setattr(diagnostics_export, "_read_protected_settings", lambda: None)
+    monkeypatch.setattr(diagnostics_export, "_windows_home_private", lambda _home: True)
     monkeypatch.setattr(home_module, "require_normal_user", lambda: None)
     return local / "Heffy", tmp_path
 
@@ -281,6 +284,39 @@ def test_settings_urls_are_exported_as_origins_only():
             assert "secret" not in value and "?" not in value
 
 
+def test_provider_key_embedded_in_a_url_hostname_is_redacted_archive_wide(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    (app_folder / "settings.json").write_text(
+        json.dumps(
+            {
+                "provider": "fake:demo",
+                "brain_url": f"https://{FAKE_OPENAI}.example.com:9443/v1/session?token=secret",
+                "provider_base_url": f"https://gateway.{FAKE_OPENAI}.example.com/private/path?key=secret",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(
+        tmp / "hostname-key.zip",
+        {"support_link": f"https://{FAKE_OPENAI}.example.com/upload?key=secret"},
+        cfg=cfg,
+    )
+
+    files = zip_text(out)
+    for name, content in files.items():
+        assert FAKE_OPENAI not in content, f"hostname key leaked into {name}"
+    snapshot = json.loads(files["settings-redacted.json"])
+    assert "example.com" in snapshot["brain_url"]
+    assert snapshot["brain_url"].startswith("https://")
+    facts = json.loads(files["facts.json"])
+    assert "example.com" in facts["support_link"]
+
+
 def test_protected_settings_reader_uses_the_label_as_dpapi_entropy(monkeypatch):
     import sys
     import types
@@ -456,6 +492,36 @@ def test_brain_log_keeps_only_status_and_safe_fields_from_failure_records(fake_h
     assert "--- the brain listens on port 9022" in content
 
 
+def test_multiline_quoted_password_records_do_not_leak_continuation_lines(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    (local / "logs" / "app.log").write_text(
+        'start line\nlogin password="FIRST-LINE\nCONTINUATION-SECRET\\"tail\nMORE-SECRET"\nafter line\n',
+        encoding="utf-8",
+    )
+    (local / "logs" / "brain.log").write_text(
+        'broken password="UNCLOSED-SECRET\nUNCLOSED-CONTINUATION"\nafter unclosed\n',
+        encoding="utf-8",
+    )
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "multiline-password.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    all_text = "\n".join(files.values())
+    for secret in (
+        "FIRST-LINE",
+        "CONTINUATION-SECRET",
+        "MORE-SECRET",
+        "UNCLOSED-SECRET",
+        "UNCLOSED-CONTINUATION",
+    ):
+        assert secret not in all_text, secret
+    assert "start line" in files["logs/app.txt"]
+    assert "after line" in files["logs/app.txt"]
+    assert 'login password="[redacted]"' in files["logs/app.txt"]
+
+
 def test_a_link_above_the_local_data_root_is_rejected(fake_home, monkeypatch):
     local, tmp = fake_home
     block_network(monkeypatch)
@@ -530,6 +596,80 @@ def test_a_junction_logs_folder_with_same_named_files_is_skipped(fake_home, monk
         assert FAKE_OPENAI not in content, name
 
 
+def test_swapping_a_root_for_a_link_after_validation_does_not_read_outside(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    (local / "logs" / "app.log").write_text("SAFE-INSIDE-ROOT\n", encoding="utf-8")
+    safe_data = tmp / "home" / ".heffy"
+    (safe_data / "logs").mkdir(parents=True)
+    (safe_data / "logs" / "brain.log").write_text("SAFE-BRAIN\n", encoding="utf-8")
+    outside = tmp / "outside-swap"
+    (outside / "logs").mkdir(parents=True)
+    (outside / "logs" / "app.log").write_text("OUTSIDE-AFTER-VALIDATION " + FAKE_OPENAI + "\n", encoding="utf-8")
+    real_trusted = diagnostics_export._trusted_root
+    swapped = {"done": False}
+
+    def swapping_trusted(root):
+        result = real_trusted(root)
+        if result is not None and not swapped["done"] and Path(root).name == "Heffy":
+            swapped["done"] = True
+            shutil.rmtree(local)
+            make_directory_link(local, outside)
+        return result
+
+    monkeypatch.setattr(diagnostics_export, "_trusted_root", swapping_trusted)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(safe_data))
+
+    out = export_bundle(tmp / "swapped-root.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    assert swapped["done"] is True
+    assert "SAFE-BRAIN" in files["logs/brain.txt"]
+    for name, content in files.items():
+        assert "OUTSIDE-AFTER-VALIDATION" not in content, name
+        assert FAKE_OPENAI not in content, name
+
+
+def test_fifo_log_does_not_block_and_is_not_exported(fake_home, monkeypatch):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFOs are not available on this platform")
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    fifo = local / "logs" / "app.log"
+    try:
+        os.mkfifo(fifo)
+    except OSError as exc:
+        pytest.skip(f"could not create FIFO: {exc}")
+    (local / "logs" / "brain.log").write_text("regular brain line\n", encoding="utf-8")
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "fifo.zip", {}, cfg=cfg)
+
+    files = zip_text(out)
+    assert "regular brain line" in files["logs/brain.txt"]
+    assert "logs/app.txt" not in files
+
+
+def test_control_endpoint_requires_a_private_windows_home_acl(fake_home, monkeypatch):
+    local, tmp = fake_home
+    from heffy import _win32
+
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True)
+    (heffy_home / "control-9001.json").write_text(
+        json.dumps({"port": 9002, "token": "control-token"}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        diagnostics_export,
+        "_windows_home_private",
+        lambda home: _win32.home_directory_problem(str(home)) is None,
+    )
+    monkeypatch.setattr(_win32, "home_directory_problem", lambda _path: "the folder grants access to everyone.")
+    assert diagnostics_export._control_endpoint() is None
+    monkeypatch.setattr(_win32, "home_directory_problem", lambda _path: None)
+    assert diagnostics_export._control_endpoint() == (9001, 9002, "control-token")
+
+
 def test_doctor_does_not_refresh_the_model_check_even_with_a_live_brain(fake_home, monkeypatch):
     local, tmp = fake_home
     from heffy import doctor_report
@@ -554,7 +694,11 @@ def test_doctor_does_not_refresh_the_model_check_even_with_a_live_brain(fake_hom
             },
         }
     }
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True, exist_ok=True)
+    (heffy_home / "control-8765.json").write_text(json.dumps({"port": 8766, "token": "test-token"}), encoding="utf-8")
     monkeypatch.setattr(diagnostics_export, "_sockets_available", lambda: True)
+    monkeypatch.setattr(diagnostics_export, "_windows_health", lambda _port, _token: health)
     monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health)
 
     def refreshed(_port):
@@ -811,7 +955,7 @@ def test_export_uses_redacted_desktop_settings_and_the_app_selected_port(fake_ho
     (app_folder / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
     heffy_home = tmp / "home" / ".heffy"
     heffy_home.mkdir(parents=True)
-    (heffy_home / "control-9001.json").write_text(json.dumps({"port": 9001, "token": "local"}), encoding="utf-8")
+    (heffy_home / "control-9001.json").write_text(json.dumps({"port": 9002, "token": "local"}), encoding="utf-8")
     seen: list[tuple[str, int]] = []
     real_report = doctor_report.report
 
@@ -888,6 +1032,42 @@ def test_protected_desktop_settings_copy_wins_over_roaming_settings_file(fake_ho
     assert snapshot["text_size"] == "large"
 
 
+def test_windows_doctor_keeps_brain_and_control_ports_separate(fake_home, monkeypatch):
+    local, tmp = fake_home
+    from heffy import doctor_report
+
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True)
+    (heffy_home / "control-8765.json").write_text(
+        json.dumps({"port": 9123, "token": "control-token"}), encoding="utf-8"
+    )
+    endpoint = diagnostics_export._control_endpoint()
+    assert endpoint == (8765, 9123, "control-token")
+    seen: list[tuple[int, tuple[int, str] | None]] = []
+
+    def health(port, token):
+        seen.append((port, token))
+        return None
+
+    def report_spy(cfg, port=8765, **kwargs):
+        seen.append(("report-port", port))
+        kwargs["ask"](port)
+        return {"schema": 1, "name": "heffy", "version": __version__, "ok": False, "checks": {}, "fixes": []}
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(diagnostics_export, "_sockets_available", lambda: True)
+    monkeypatch.setattr(diagnostics_export, "_windows_health", health)
+    monkeypatch.setattr(doctor_report, "report", report_spy)
+    cfg = Config(provider="fake:demo", decider="local", stt="off", data_dir=str(heffy_home))
+
+    doctor_port = diagnostics_export._doctor_port(None, {}, endpoint)
+    diagnostics_export._doctor_text(cfg, port=doctor_port, endpoint=endpoint)
+
+    assert doctor_port == 8765
+    assert ("report-port", 8765) in seen
+    assert (9123, "control-token") in seen
+
+
 def test_doctor_uses_the_actual_moved_brain_port_when_available(fake_home, monkeypatch):
     local, tmp = fake_home
     from heffy import doctor_report
@@ -922,6 +1102,9 @@ def test_export_does_not_launch_subprocess_and_reports_unknown_chatgpt_sign_in(f
     from heffy import doctor_report
 
     block_network(monkeypatch)
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True, exist_ok=True)
+    (heffy_home / "control-8765.json").write_text(json.dumps({"port": 8766, "token": "test-token"}), encoding="utf-8")
     monkeypatch.setattr(diagnostics_export, "_sockets_available", lambda: True)
     health = {
         "value": {
@@ -936,6 +1119,7 @@ def test_export_does_not_launch_subprocess_and_reports_unknown_chatgpt_sign_in(f
             "screen": {"frames": True, "held": None},
         }
     }
+    monkeypatch.setattr(diagnostics_export, "_windows_health", lambda _port, _token: health)
     monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health)
 
     def no_process(*args, **kwargs):

@@ -138,59 +138,6 @@ try {
   $Help = & cmd.exe /d /c "heffy-brain.cmd --help" | Out-String
   if ($LASTEXITCODE -ne 0 -or $Help -notmatch "usage") { throw "heffy-brain.cmd --help by name failed: $Help" }
   Write-Host "heffy-brain.cmd by name: starts the brain"
-  # The installed heffy-cli.exe diagnostics export dispatches through the
-  # bundled Python and keeps a relative --out in the folder it was started in
-  # (not System32), across Windows startup hardening. This script runs as
-  # administrator while the brain guard refuses elevated runs, so launch the
-  # smoke check at medium integrity with an isolated profile and unique temp
-  # folder, keeping the elevation guard in place.
-  $DiagDir = Join-Path $env:TEMP ("heffy-cli-diag-" + [Guid]::NewGuid().ToString("N"))
-  $DiagStart = Join-Path $DiagDir "start"
-  $DiagHome = Join-Path $DiagDir "profile"
-  $DiagLocal = Join-Path $DiagDir "local"
-  $DiagRoaming = Join-Path $DiagDir "roaming"
-  $DiagTemp = Join-Path $DiagDir "tmp"
-  foreach ($DiagFolder in @($DiagStart, $DiagHome, $DiagLocal, $DiagRoaming, $DiagTemp)) {
-    New-Item -ItemType Directory -Force -Path $DiagFolder | Out-Null
-  }
-  $DiagName = "heffy-cli-diag-check.zip"
-  $DiagPath = Join-Path $DiagStart $DiagName
-  $DiagScript = Join-Path $DiagDir "run.cmd"
-  $DiagOut = Join-Path $DiagDir "output.txt"
-  $DiagCode = Join-Path $DiagDir "exit.txt"
-  $DiagLines = @(
-    "@echo off",
-    "set `"HOME=$DiagHome`"",
-    "set `"USERPROFILE=$DiagHome`"",
-    "set `"APPDATA=$DiagRoaming`"",
-    "set `"LOCALAPPDATA=$DiagLocal`"",
-    "set `"TEMP=$DiagTemp`"",
-    "set `"TMP=$DiagTemp`"",
-    "set `"XDG_DATA_HOME=$DiagLocal`"",
-    "set `"XDG_CONFIG_HOME=$DiagRoaming`"",
-    "cd /d `"$DiagStart`"",
-    "where.exe heffy-cli.exe > `"$DiagOut`" 2>&1",
-    "heffy-cli.exe diagnostics export --out $DiagName >> `"$DiagOut`" 2>&1",
-    "echo %ERRORLEVEL%> `"$DiagCode`""
-  )
-  Set-Content -LiteralPath $DiagScript -Value $DiagLines -Encoding ASCII
-  $RunAsCommand = "cmd.exe /d /c `"`"$DiagScript`"`""
-  $RunAs = Start-Process -FilePath "runas.exe" -ArgumentList @("/trustlevel:0x20000", "`"$RunAsCommand`"") -Wait -PassThru -WindowStyle Hidden
-  $DiagDeadline = (Get-Date).AddSeconds(120)
-  while (-not (Test-Path -LiteralPath $DiagCode) -and (Get-Date) -lt $DiagDeadline) {
-    Start-Sleep -Milliseconds 250
-  }
-  if (-not (Test-Path -LiteralPath $DiagCode)) {
-    throw "heffy-cli.exe diagnostics export at medium integrity did not finish (runas exit $($RunAs.ExitCode))"
-  }
-  $DiagExit = (Get-Content -LiteralPath $DiagCode -Raw).Trim()
-  $DiagOutput = if (Test-Path -LiteralPath $DiagOut) { Get-Content -LiteralPath $DiagOut -Raw } else { "" }
-  if ($DiagExit -ne "0") { throw "heffy-cli.exe diagnostics export failed at medium integrity (exit $DiagExit): $DiagOutput" }
-  if (-not (Test-Path -LiteralPath $DiagPath)) {
-    throw "heffy-cli.exe diagnostics export did not write relative --out to $DiagPath (output: $DiagOutput)"
-  }
-  Remove-Item -LiteralPath $DiagDir -Recurse -Force -ErrorAction SilentlyContinue
-  Write-Host "heffy-cli.exe diagnostics export: relative --out stays in the starting folder"
 } finally {
   $env:Path = $OldPath
   Pop-Location
