@@ -14,16 +14,16 @@ The client task takes `CRASH_HOST` from this README:
 
 ## What the endpoint accepts
 
-`POST /v1/crash` on the canonical HTTPS endpoint with `Content-Type: application/json` and a body no larger than 64 KB. The JSON object must have exactly these six string fields:
+`POST /v1/crash` on the canonical HTTPS endpoint with `Content-Type: application/json` and a body no larger than 64 KB. Plain HTTP requests are rejected with `400` `https_required` before the body is read. The JSON object must have exactly these six string fields:
 
 - `app_version`: the Heffy version.
 - `os_build`: the Windows build string.
 - `arch`: the processor architecture.
 - `error_code`: a short code for the failure.
 - `stack`: the error stack, already redacted by the app.
-- `report_id`: a random UUID made by the app. The worker stores the UUID in lowercase so the same ID in either letter case counts as one report.
+- `report_id`: a random UUIDv4 made by the app. The worker validates the UUIDv4 version and variant nibbles, and stores the UUID in lowercase so the same ID in either letter case counts as one report.
 
-The worker rejects unknown fields, extra or missing fields, a wrong content type, an invalid UUID, and a body larger than 64 KB. It returns `202` when the report is stored. It returns `429` when the same `report_id` was already stored, which rate-limits repeats per report. The insert is a single `INSERT ... ON CONFLICT(report_id) DO NOTHING`, so concurrent duplicates store one row and the loser gets `429`. The worker never stores the client IP address.
+The worker rejects unknown fields, extra or missing fields, a wrong content type, a non-UUIDv4 report id, and a body larger than 64 KB. It returns `202` when the report is stored. It returns `429` when the same `report_id` was already stored, which rate-limits repeats per report. The insert is a single `INSERT ... ON CONFLICT(report_id) DO NOTHING`, so concurrent duplicates store one row and the loser gets `429`. The worker never stores the client IP address in D1.
 
 ## Files
 
@@ -53,3 +53,5 @@ The main orchestrator deploys this service. The repository holds placeholders on
 6. Deploy with `npx wrangler@4 deploy`.
 
 The cron trigger in `wrangler.toml` runs the cleanup handler once a day and deletes rows whose `received_at` is older than 90 days. The handler drops the client IP by never reading or storing it.
+
+`wrangler.toml` disables Workers Logs, invocation logs, and Workers Logpush (`logpush = false`, `[observability.logs]`, `enabled = false`, `invocation_logs = false`, `persist = false`) so Cloudflare logging does not retain `CF-Connecting-IP` outside D1. During deployment, also exclude the final crash hostname (the `CRASH_HOST` value) from any account or zone HTTP request-log export such as Cloudflare Logpush HTTP requests, and verify the account plan's D1 recovery window (7 days on Free, 30 days on Workers Paid) matches the privacy page.

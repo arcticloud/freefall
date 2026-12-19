@@ -128,10 +128,35 @@ test("wrong content type returns 415", async () => {
 
 test("invalid report_id returns 400 at the Worker boundary", async () => {
   const db = new TestD1();
-  for (const report_id of ["", "not-a-uuid", "11111111-1111-4111-8111-11111111111z"]) {
+  const invalidIds = [
+    "",
+    "not-a-uuid",
+    "11111111-1111-4111-8111-11111111111z",
+    "00000000-0000-0000-0000-000000000000",
+    "11111111-1111-1111-8111-111111111111",
+    "11111111-1111-4111-1111-111111111111",
+    "11111111-1111-4111-c111-111111111111",
+  ];
+  for (const report_id of invalidIds) {
     const response = await handleFetch(crashRequest({ ...validReport(), report_id }), envWith(db));
     assert.equal(response.status, 400, report_id);
   }
+  assert.equal(db.rows().length, 0);
+});
+
+test("plaintext HTTP is rejected before reading the body and writes nothing", async () => {
+  const db = new TestD1();
+  const request = new Request("http://crash.heffy.dev/v1/crash", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(validReport()),
+  });
+  assert.equal(request.bodyUsed, false);
+  const response = await handleFetch(request, envWith(db));
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "https_required" });
+  assert.equal(request.bodyUsed, false);
   assert.equal(db.rows().length, 0);
 });
 

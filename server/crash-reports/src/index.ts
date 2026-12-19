@@ -32,7 +32,8 @@ export const FIELDS = [
 type FieldName = (typeof FIELDS)[number];
 type CrashReport = Record<FieldName, string>;
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function reply(status: number, body: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
@@ -55,7 +56,7 @@ function isCrashReport(value: unknown): value is CrashReport {
       return false;
     }
   }
-  return UUID_RE.test(obj.report_id as string);
+  return UUID_V4_RE.test(obj.report_id as string);
 }
 
 type BodyRead =
@@ -104,6 +105,9 @@ async function readBodyLimited(request: Request, limit: number): Promise<BodyRea
 
 export async function handleFetch(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
+  if (url.protocol !== "https:") {
+    return reply(400, { error: "https_required" });
+  }
   if (url.pathname !== "/v1/crash") {
     return reply(404, { error: "not_found" });
   }
