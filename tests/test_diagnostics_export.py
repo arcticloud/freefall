@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -31,6 +32,37 @@ FAKE_GROQ = "g" + "sk_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"
 FAKE_OPENROUTER = "s" + "k-or-v1-" + "QrStUvWxYz0123456789AbCd"
 FAKE_JWT = "ey" + "JhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "AbCdEfGhIjKlMnOpQrStUv"
 FAKE_SLACK = "xox" + "b-" + "AbCdEfGhIjKlMnOpQrStUvWx"
+
+
+def protected_settings(**overrides):
+    value = {
+        "confirm_risky": True,
+        "drive_consent": False,
+        "mode": "dry-run",
+        "provider": "fake:protected",
+        "decider": "local",
+        "live_provider": "gemini-live:gemini-4-live",
+        "brain_url": "ws://127.0.0.1:8765/v1/session",
+        "auto_start_brain": True,
+        "see_heffy": False,
+        "capture_mode": "full",
+        "private_app": None,
+        "disclosure_accepted": False,
+        "stt": "off",
+        "voice_local": False,
+        "speech_model": None,
+        "memory_enabled": True,
+        "voice_on": False,
+        "voice_engine": "system",
+        "show_buddy": True,
+        "countdown": 12.0,
+        "talk_shortcut": {"ctrl": True, "shift": False, "alt": False, "win": False, "vk": 32},
+        "open_shortcut": {"ctrl": False, "shift": True, "alt": True, "win": False, "vk": 32},
+        "microphone_id": None,
+        "drawing_on": True,
+    }
+    value.update(overrides)
+    return value
 
 
 def _is_redaction_env(name: str) -> bool:
@@ -913,7 +945,7 @@ def test_doctor_does_not_refresh_the_model_check_even_with_a_live_brain(fake_hom
                 "checked": True,
                 "ok": True,
                 "listed": True,
-                "at": time.time() - 100000,
+                "at": time.time() - 30,
             },
         }
     }
@@ -1058,6 +1090,64 @@ def test_a_hardlink_alias_to_private_history_is_skipped(fake_home, monkeypatch, 
     assert "inside line" in files["logs/brain.txt"]
     for name, content in files.items():
         assert "HARDLINK-HISTORY" not in content, name
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX publish fallback only")
+def test_posix_publish_fallback_uses_exclusive_create_and_preserves_existing_destination(tmp_path, monkeypatch):
+    temp = tmp_path / "temp.zip"
+    temp.write_bytes(b"new bundle bytes")
+    dest = tmp_path / "bundle.zip"
+    dest.write_bytes(b"existing bundle bytes")
+
+    def no_link(*args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+
+    monkeypatch.setattr(diagnostics_export.os, "link", no_link)
+
+    with pytest.raises(FileExistsError):
+        diagnostics_export._publish_without_replacing(temp, dest)
+    assert dest.read_bytes() == b"existing bundle bytes"
+    assert temp.read_bytes() == b"new bundle bytes"
+
+    dest.unlink()
+    diagnostics_export._publish_without_replacing(temp, dest)
+    assert dest.read_bytes() == b"new bundle bytes"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX publish fallback only")
+def test_posix_publish_fallback_does_not_overwrite_or_delete_a_substituted_destination(tmp_path, monkeypatch):
+    def no_link(*args, **kwargs):
+        raise OSError(errno.EOPNOTSUPP, "hard links unsupported")
+
+    monkeypatch.setattr(diagnostics_export.os, "link", no_link)
+    real_copy = diagnostics_export.shutil.copyfileobj
+
+    temp = tmp_path / "temp.zip"
+    temp.write_bytes(b"new bundle bytes")
+    dest = tmp_path / "bundle.zip"
+
+    def substitute_then_copy(source, target):
+        dest.unlink()
+        dest.write_bytes(b"concurrent destination")
+        real_copy(source, target)
+
+    monkeypatch.setattr(diagnostics_export.shutil, "copyfileobj", substitute_then_copy)
+    diagnostics_export._publish_without_replacing(temp, dest)
+    assert dest.read_bytes() == b"concurrent destination"
+
+    dest.unlink()
+    temp2 = tmp_path / "temp2.zip"
+    temp2.write_bytes(b"second bundle bytes")
+
+    def substitute_then_fail(source, target):
+        dest.unlink()
+        dest.write_bytes(b"concurrent replacement")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(diagnostics_export.shutil, "copyfileobj", substitute_then_fail)
+    with pytest.raises(OSError):
+        diagnostics_export._publish_without_replacing(temp2, dest)
+    assert dest.read_bytes() == b"concurrent replacement"
 
 
 def test_a_failed_write_preserves_the_existing_bundle_and_cleans_up(fake_home, monkeypatch):
@@ -1230,14 +1320,14 @@ def test_protected_desktop_settings_copy_wins_over_roaming_settings_file(fake_ho
     monkeypatch.setattr(
         diagnostics_export,
         "_read_protected_settings",
-        lambda: {
-            "provider": "fake:protected",
-            "confirm_risky": True,
-            "drive_consent": False,
-            "wake_on": True,
-            "wake_word": "ProtectedWord",
-            "wake_sensitivity": "high",
-        },
+        lambda: protected_settings(
+            provider="fake:protected",
+            confirm_risky=True,
+            drive_consent=False,
+            wake_on=True,
+            wake_word="ProtectedWord",
+            wake_sensitivity="high",
+        ),
     )
     cfg = Config(provider="fake:standalone", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
 
@@ -1253,6 +1343,206 @@ def test_protected_desktop_settings_copy_wins_over_roaming_settings_file(fake_ho
     assert snapshot["wake_word"] == "ProtectedWord"
     assert snapshot["wake_sensitivity"] == "high"
     assert snapshot["text_size"] == "large"
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "confirm_risky",
+        "drive_consent",
+        "mode",
+        "provider",
+        "decider",
+        "live_provider",
+        "brain_url",
+        "auto_start_brain",
+        "see_heffy",
+        "capture_mode",
+        "disclosure_accepted",
+        "stt",
+        "voice_local",
+        "memory_enabled",
+        "voice_on",
+        "voice_engine",
+        "show_buddy",
+        "countdown",
+        "talk_shortcut",
+        "open_shortcut",
+        "drawing_on",
+    ],
+)
+def test_protected_safety_schema_requires_each_required_field(field):
+    value = protected_settings()
+    value.pop(field)
+    assert diagnostics_export._validated_protected_settings(value) is None
+
+
+def test_protected_safety_schema_applies_deserialization_defaults():
+    value = protected_settings()
+    value.pop("private_app")
+    value.pop("speech_model")
+    value.pop("microphone_id")
+    parsed = diagnostics_export._validated_protected_settings(value)
+    assert parsed is not None
+    assert parsed["private_app"] is None and parsed["speech_model"] is None and parsed["microphone_id"] is None
+    assert parsed["launch_at_login"] is False
+    assert parsed["installer_stamp"] is None
+    assert parsed["wake_on"] is False
+    assert parsed["wake_word"] == "Heffy"
+    assert parsed["wake_sensitivity"] == "normal"
+    assert parsed["wake_chime"] is True
+    assert parsed["provider_base_url"] == ""
+    assert parsed["stt_base_url"] == ""
+    assert parsed["acting_default"] is False
+
+
+def test_incomplete_protected_settings_are_not_verified(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    (app_folder / "settings.json").write_text(
+        json.dumps({"provider": "fake:file", "confirm_risky": False, "text_size": "large"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        diagnostics_export,
+        "_read_protected_settings",
+        lambda: {
+            "provider": "fake:protected",
+            "confirm_risky": True,
+            "drive_consent": False,
+            "wake_on": True,
+            "wake_word": "ProtectedWord",
+            "wake_sensitivity": "high",
+        },
+    )
+    cfg = Config(provider="fake:standalone", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "incomplete-protected.zip", {}, cfg=cfg)
+
+    snapshot = json.loads(zip_text(out)["settings-redacted.json"])
+    assert snapshot["settings_source"] == "desktop_app_persisted_unverified"
+    assert snapshot["settings_verified"] is False
+    assert snapshot["provider"] == "fake:file"
+
+
+def test_valid_legacy_protected_snapshot_applies_rust_defaults_over_persisted_file(fake_home, monkeypatch):
+    local, tmp = fake_home
+    block_network(monkeypatch)
+    app_folder = tmp / "appdata" / "Heffy"
+    app_folder.mkdir(parents=True)
+    (app_folder / "settings.json").write_text(
+        json.dumps(
+            {
+                "provider": "fake:file",
+                "wake_on": True,
+                "wake_word": "FileWord",
+                "wake_sensitivity": "high",
+                "wake_chime": False,
+                "launch_at_login": True,
+                "provider_base_url": "https://file.example/v1",
+                "stt_base_url": "https://file.example/v1",
+                "text_size": "large",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        diagnostics_export,
+        "_read_protected_settings",
+        lambda: protected_settings(provider="fake:protected"),
+    )
+    cfg = Config(provider="fake:standalone", decider="local", stt="off", data_dir=str(tmp / "home" / ".heffy"))
+
+    out = export_bundle(tmp / "legacy-protected.zip", {}, cfg=cfg)
+
+    snapshot = json.loads(zip_text(out)["settings-redacted.json"])
+    assert snapshot["settings_source"] == "desktop_app_protected"
+    assert snapshot["settings_verified"] is True
+    assert snapshot["provider"] == "fake:protected"
+    assert snapshot["wake_on"] is False
+    assert snapshot["wake_word"] == "Heffy"
+    assert snapshot["wake_sensitivity"] == "normal"
+    assert snapshot["wake_chime"] is True
+    assert snapshot["launch_at_login"] is False
+    assert snapshot["provider_base_url"] == ""
+    assert snapshot["stt_base_url"] == ""
+    assert snapshot["text_size"] == "large"
+
+
+def export_model_doctor(fake_home, monkeypatch, model_check, *, provider="openrouter:google/gemini-3.1-flash-lite"):
+    local, tmp = fake_home
+    from heffy import doctor_report
+
+    health = {
+        "value": {
+            "version": __version__,
+            "provider": provider,
+            "provider_key": "present",
+            "speech": {"stt": "parakeet:v3", "where": "device", "ready": True, "problem": None},
+            "mode": "background",
+            "modes": ["background"],
+            "confirmations": True,
+            "drive_consent": False,
+            "screen": {"frames": True, "held": None},
+            "model_check": model_check,
+        }
+    }
+    heffy_home = tmp / "home" / ".heffy"
+    heffy_home.mkdir(parents=True, exist_ok=True)
+    (heffy_home / "control-8765.json").write_text(json.dumps({"port": 8766, "token": "test-token"}), encoding="utf-8")
+    monkeypatch.setattr(diagnostics_export, "_sockets_available", lambda: True)
+    monkeypatch.setattr(diagnostics_export, "_windows_health", lambda _port, _token: health)
+    monkeypatch.setattr(doctor_report, "ask_brain", lambda _port: health)
+
+    def refreshed(_port):
+        raise AssertionError("diagnostics export refreshed the model check with the provider")
+
+    monkeypatch.setattr(doctor_report, "ask_model_check", refreshed)
+    cfg = Config(provider=provider, decider="local", stt="off", data_dir=str(heffy_home))
+
+    out = export_bundle(tmp / "live-model.zip", {}, cfg=cfg)
+    return json.loads(zip_text(out)["doctor.txt"])
+
+
+@pytest.mark.parametrize("age, status", [(59, "ready"), (61, "stale")])
+def test_model_check_freshness_uses_the_doctors_threshold(fake_home, monkeypatch, age, status):
+    from heffy import health as health_module
+
+    block_network(monkeypatch)
+    monkeypatch.setattr(health_module, "MODEL_CHECK_FRESH_S", 60.0)
+    current = {
+        "spec": "openrouter:google/gemini-3.1-flash-lite",
+        "checked": True,
+        "ok": True,
+        "listed": True,
+        "at": time.time() - age,
+    }
+
+    doctor = export_model_doctor(fake_home, monkeypatch, current)
+
+    assert doctor["checks"]["model"]["status"] == status
+    assert doctor["checks"]["model"]["ok"] is (status == "ready")
+
+
+@pytest.mark.parametrize("timestamp", ["missing", None, "recent", True])
+def test_model_check_with_unknown_timestamp_is_stale_not_ready(fake_home, monkeypatch, timestamp):
+    block_network(monkeypatch)
+    current = {
+        "spec": "openrouter:google/gemini-3.1-flash-lite",
+        "checked": True,
+        "ok": True,
+        "listed": True,
+    }
+    if timestamp != "missing":
+        current["at"] = timestamp
+
+    doctor = export_model_doctor(fake_home, monkeypatch, current)
+
+    assert doctor["checks"]["model"]["status"] == "stale"
+    assert doctor["checks"]["model"]["ok"] is False
+    assert doctor["ok"] is False
 
 
 def test_windows_doctor_keeps_brain_and_control_ports_separate(fake_home, monkeypatch):
