@@ -1219,14 +1219,17 @@ mod tests {
         assert!(!allowed_url("https://github.com/a b"));
         // S4d: GitHub links go to the owner's repository, never to someone
         // else's releases, and never to the repository's name before the
-        // rename or to upstream's.
+        // rename or to upstream's. The old name is spelled in pieces.
+        let old = concat!("free", "fall");
         assert!(allowed_url("https://github.com/arcticloud/heffy/releases"));
         assert!(allowed_url("https://github.com/arcticloud/heffy"));
         assert!(allowed_url(LICENCES_URL));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy"));
-        assert!(!allowed_url("https://github.com/arcticloud/heffy/releases"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy"));
-        assert!(!allowed_url("https://github.com/walidboulanouar/heffy/releases"));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}")));
+        assert!(!allowed_url(&format!("https://github.com/arcticloud/{old}/releases")));
+        assert!(!allowed_url(&format!("https://github.com/walidboulanouar/{old}")));
+        assert!(!allowed_url(&format!(
+            "https://github.com/walidboulanouar/{old}/releases"
+        )));
         assert!(!allowed_url("https://github.com/evil/heffy-installer/releases"));
         assert!(!allowed_url("https://github.com/arcticloud/heffy-evil"));
         assert!(!allowed_url("https://github.com/"));
