@@ -644,6 +644,26 @@ def brain_start_hint() -> str:
     return f"{w.app} starts one by itself; by hand: {w.serve}"
 
 
+def cmd_diagnostics_export(args) -> int:
+    from datetime import datetime
+
+    from .diagnostics_export import export_bundle
+
+    cfg = _config_from_args(args)
+    out = Path(args.out).expanduser() if args.out else None
+    if out is None:
+        downloads = Path.home() / "Downloads"
+        folder = downloads if downloads.is_dir() else Path.home()
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out = folder / f"{NAME}-diagnostics-{stamp}.zip"
+    elif out.is_dir():
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out = out / f"{NAME}-diagnostics-{stamp}.zip"
+    saved = export_bundle(out, {}, cfg=cfg)
+    print(saved)
+    return 0
+
+
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     if getattr(args, "json", False):
@@ -1366,6 +1386,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     d.add_argument("--port", type=int, default=None, help="the brain's port for --json (default 8765)")
     d.set_defaults(func=cmd_doctor)
+
+    diag = sub.add_parser("diagnostics", help="export a redacted diagnostics bundle")
+    dsub = diag.add_subparsers(dest="diagnostics_cmd", required=True)
+    de = dsub.add_parser("export", help="save a zip with facts, settings, doctor and logs")
+    common(de)
+    de.add_argument("--out", metavar="PATH", help="where to save the zip (default: your Downloads or home folder)")
+    de.set_defaults(func=cmd_diagnostics_export)
 
     m = sub.add_parser("models", help="list a provider's public models (OpenRouter, Vercel AI Gateway); no key is sent")
     m.add_argument("--config", help="TOML config path")

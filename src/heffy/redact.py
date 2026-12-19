@@ -107,6 +107,21 @@ _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{30,}"), MARK),
     # JWTs: three base64url segments, the first carrying the {"alg"... header (eyJ...)
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), MARK),
+    # Quoted and unquoted password values (logs and settings can echo them).
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*")([^"]*)(")', re.I),
+        r"\1" + MARK + r"\3",
+    ),
+    (
+        re.compile(r"(\b(?:password|passwd|pwd|passcode)'?\s*[:=]\s*')([^']*)(')", re.I),
+        r"\1" + MARK + r"\3",
+    ),
+    (
+        re.compile(r'(\b(?:password|passwd|pwd|passcode)"?\s*[:=]\s*)[^\s"\',;&}]+', re.I),
+        r"\1" + MARK,
+    ),
+    # Payment card numbers: 16 digits, in groups or as one run.
+    (re.compile(r"(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)"), MARK),
 ]
 
 
