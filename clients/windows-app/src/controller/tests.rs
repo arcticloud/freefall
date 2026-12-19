@@ -5658,13 +5658,18 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 #[test]
 fn a_filler_round_with_nothing_real_returns_the_buddy_to_listening() {
     let mut h = Harness::listening_for_name(wake_on());
-    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.event(SessionEvent::WakeDetected(WakeDetected {
+        word: "Heffy".into(),
+        at: 1.0,
+    }));
     h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
     h.event(SessionEvent::WakeEnded(WakeEnded { heard: false }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
     // And the name listens on: a new detection works as before.
-    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 2.0 }));
+    h.event(SessionEvent::WakeDetected(WakeDetected {
+        word: "Heffy".into(),
+        at: 2.0,
+    }));
     assert!(h.ctl.view().wake.heard);
 }
-
