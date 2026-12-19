@@ -221,6 +221,9 @@ type TransportFn = Arc<dyn Fn(&str, &Cancel) -> Result<u16, String> + Send + Syn
 struct Runtime {
     transport: TransportFn,
     state: Arc<SwitchState>,
+    /// The test thread that installed this runtime. Controller writes from
+    /// other (parallel) test threads keep to the production switch.
+    owner: std::thread::ThreadId,
 }
 
 /// Tests install a runtime here; production leaves it empty and uses the one
@@ -230,6 +233,20 @@ static PROD_STATE: OnceLock<Arc<SwitchState>> = OnceLock::new();
 
 fn current_state() -> Arc<SwitchState> {
     if let Some(r) = lock(&RUNTIME_OVERRIDE).as_ref() {
+        return r.state.clone();
+    }
+    PROD_STATE
+        .get_or_init(|| Arc::new(SwitchState::new(false, true)))
+        .clone()
+}
+
+/// The switch the controller writes: an installed test runtime only on the
+/// thread that installed it, so controllers created by other parallel tests
+/// cannot change that test's switch.
+fn controller_state() -> Arc<SwitchState> {
+    if let Some(r) = lock(&RUNTIME_OVERRIDE).as_ref()
+        && r.owner == std::thread::current().id()
+    {
         return r.state.clone();
     }
     PROD_STATE
@@ -251,14 +268,14 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// The controller mirrors the UI's in-memory "Keep it on this PC" choice
 /// here. The sender never reads a previously saved provider.
 pub fn set_offline(on_this_pc: bool) {
-    current_state().keep_on_pc.store(on_this_pc, Ordering::SeqCst);
+    controller_state().keep_on_pc.store(on_this_pc, Ordering::SeqCst);
 }
 
 /// The controller calls this only after a successful protected opt-in write
 /// in this session: the revocation marker goes and the switch turns on.
 pub fn arm(local_dir: &Path, data_dir: &Path) {
     let _ = std::fs::remove_file(revoked_marker(data_dir));
-    let state = current_state();
+    let state = controller_state();
     {
         let _gate = lock(&state.gate);
         state.opted_in.store(true, Ordering::SeqCst);
@@ -274,7 +291,7 @@ pub fn arm(local_dir: &Path, data_dir: &Path) {
 pub fn revoke(local_dir: &Path, data_dir: &Path) {
     let _ = std::fs::create_dir_all(data_dir);
     let _ = std::fs::write(revoked_marker(data_dir), b"revoked\n");
-    let state = current_state();
+    let state = controller_state();
     {
         let _gate = lock(&state.gate);
         state.opted_in.store(false, Ordering::SeqCst);
@@ -376,7 +393,7 @@ fn valid_frame_line(line: &str) -> bool {
 /// protected copy says on and no revocation marker is in the data dir.
 /// Off clears any waiting report; on wakes the queue thread to retry them.
 pub fn start(local_dir: &Path, data_dir: &Path, opted_in: bool) {
-    let state = current_state();
+    let state = controller_state();
     let armed = opted_in && !revocation_marked(data_dir);
     {
         let _gate = lock(&state.gate);
@@ -1769,6 +1786,7 @@ pub(crate) mod test_support {
         *lock(&RUNTIME_OVERRIDE) = Some(Runtime {
             transport: Arc::new(transport),
             state: Arc::new(SwitchState::new(opted_in, keep_on_pc)),
+            owner: std::thread::current().id(),
         });
         RuntimeGuard { _lock: test_lock }
     }
