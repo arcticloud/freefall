@@ -316,6 +316,10 @@ _SECOND_STEP = re.compile(
 )
 
 
+_MENTIONS_ACT = re.compile(r"^\W*(?:delete|remove|erase|empty|clear|wipe|reset|drop|send|submit|transfer|wire|pay|buy|purchase|order|install|uninstall|format|post|publish|upload|share|forward|reply|cancel|kill|close|quit|run|execute|type|enter|click|press|удал\w+|очист\w+|отправ\w+|перевед\w+|переведи\w*|оплат\w+|купи\w*|закаж\w+|установ\w+|опубликуй\w*|закро\w+|запусти\w*|введи\w*|нажм\w+)\b", re.I)
+_NAME_ONLY = re.compile(r"^[\w .+'’-]{1,40}$")
+
+
 def harmless_lead(text: str) -> bool:
     """Every clause of the request starts with a verb that only opens, shows,
     finds or explains: its dangerous words are what it talks about, not what
@@ -325,9 +329,12 @@ def harmless_lead(text: str) -> bool:
     clauses = [c.strip() for c in _SECOND_STEP.split(plain) if c and c.strip(" .!?")]
     # The first clause opens, shows or explains; a later one is that too, or
     # only names another thing or a manner ("... and Calculator", ", safely").
-    return bool(clauses) and bool(_HARMLESS_LEAD.search(clauses[0])) and all(
-        _HARMLESS_LEAD.search(c) or not risky(c) for c in clauses[1:]
-    )
+    if not clauses or not _HARMLESS_LEAD.search(clauses[0]):
+        return False
+    # A name in a list of things to open ("open Calculator and Password
+    # Manager") is an object, not an action: the verb is shared.
+    opens = re.match(r"\W*(?:open|откро\w+)\b", clauses[0], re.I) is not None
+    return all(_HARMLESS_LEAD.search(c) or not risky(c) or (opens and _NAME_ONLY.match(c) and not imperative(c) and not _MENTIONS_ACT.search(c)) for c in clauses[1:])
 
 
 def risky_name(text: str) -> bool:

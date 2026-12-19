@@ -3378,6 +3378,8 @@ class SafetyGate:
             if url.action == "deny" or url.runs:
                 return replace(v, action=url.action, reason=url.reason, terminal="", runs=url.runs)
             v = replace(v, action="confirm", reason=url.reason, terminal="")
+        if v.action == "confirm" and not self.confirmations and v.secret:
+            return v  # typing into a password field asks whatever the switch
         if v.action == "confirm" and not self.confirmations:
             closes = self.closes(cmd)
             if closes:
