@@ -1075,6 +1075,9 @@ pub struct UpdateView {
     /// Restart only, never again by itself at quit.
     #[serde(default)]
     pub declined: bool,
+    /// The single next action: `retry`, `check_again` or `open_releases`.
+    #[serde(default)]
+    pub action: String,
 }
 
 /// What the overlay draws. The overlay owns one click-through, top-most,

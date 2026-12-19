@@ -658,3 +658,100 @@ fn a_synthetic_or_busy_check_asks_nothing_and_stages_nothing() {
     h.act(UiAction::CheckUpdates { injected: false });
     assert!(rec(|r| r.reqs.is_empty()), "not during a task");
 }
+
+// ----------------------------------------- 026-L5-update-retry: retry/result state
+
+/// A transient error offers Retry, an update refused as not genuine offers
+/// Open releases, and an ordinary answer offers Check again.
+#[test]
+fn a_failed_or_finished_update_offers_one_next_action() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "Could not reach GitHub. Check your connection and try again.".into(),
+        )),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(v.error);
+    assert_eq!(v.action, "retry");
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "The update is not signed by Heffy's update key, so it was refused.".into(),
+        )),
+    );
+    assert_eq!(h.ctl.view().update.action, "open_releases");
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::UpToDate("Heffy is up to date.".into())),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(!v.error);
+    assert_eq!(v.action, "check_again");
+    // A download that failed transiently offers Retry too.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Failed("GitHub answered 503. Try again later.".into())),
+    );
+    let v = h.ctl.view().update.clone();
+    assert!(v.error);
+    assert_eq!(v.action, "retry");
+}
+
+/// Each stage writes stage, error class, versions and timestamps to
+/// `update-result.json` in the local folder.
+#[test]
+fn every_update_attempt_is_recorded_for_diagnostics() {
+    let mut h = Harness::connected(accepted());
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(
+        &mut h,
+        UpdateMsg::Checked(Outcome::Failed(
+            "GitHub did not answer within 10 seconds. Check your connection and try again.".into(),
+        )),
+    );
+    let file = h.local.join(crate::update::retry::RESULT_FILE);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["schema"], 1);
+    assert_eq!(v["stage"], "check");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error_class"], "timeout");
+    assert_eq!(v["current"], env!("CARGO_PKG_VERSION"));
+    assert!(v["at"].as_f64().unwrap() > 0.0);
+    // A download that ends in a hash mismatch is recorded with its version.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Failed(
+            "The download does not match the signed manifest (SHA-256), so it was refused and deleted.".into(),
+        )),
+    );
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "download");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error_class"], "hash_mismatch");
+    assert_eq!(v["version"], "0.9.0");
+    // A successful download is recorded as ok with no error class.
+    h.act(UiAction::CheckUpdates { injected: false });
+    update(&mut h, UpdateMsg::Checked(Outcome::Available(offer("0.9.0"))));
+    let dir = updates_dir(&h);
+    std::fs::create_dir_all(&dir).unwrap();
+    leave_download(&dir);
+    update(
+        &mut h,
+        UpdateMsg::Downloaded(Outcome::Downloaded(Offer {
+            path: Some(dir.join("Heffy-windows-x64.msi")),
+            ..offer("0.9.0")
+        })),
+    );
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!((v["stage"].as_str(), v["ok"].as_bool()), (Some("download"), Some(true)));
+    assert!(v.get("error_class").is_none());
+}

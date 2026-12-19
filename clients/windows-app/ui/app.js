@@ -999,7 +999,15 @@
     const ready = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update ready' }, h('div', { class: 'u-head' }, icon('download'), rTitle), rText, rActions);
     const lineText = h('span');
     const line = h('div', { class: 'p-line p-upd-line' }, icon('download'), lineText, restartBtn('Restart now', '', { base: 'link' }));
-    const el = h('div', null, notice, ready, line);
+    /* 026-L5-update-retry start */
+    const eTitle = h('div', { class: 'u-title' }, 'Update did not finish');
+    const eText = h('div', { class: 'u-text' });
+    const eAgain = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const eReleases = button('Open releases', 'primary', () => openUrl(UP().releases_url || 'https://github.com/arcticloud/heffy/releases'));
+    const eActions = h('div', { class: 'u-actions' }, eAgain, eReleases);
+    const failed = h('div', { class: 'p-upd', role: 'region', 'aria-label': 'Update failed' }, h('div', { class: 'u-head' }, icon('download'), eTitle), eText, eActions);
+    const el = h('div', null, notice, ready, line, failed);
+    /* 026-L5-update-retry end */
     on((v) => {
       const u = v.update || {};
       const asking = !!(v.confirm || v.settings_ask);
@@ -1012,6 +1020,14 @@
       show(ready, !asking && isReady && later !== u.version);
       show(line, !asking && isReady && later === u.version);
       show(notice, !asking && !isReady && !!u.notice);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      setText(eText, u.message || 'Heffy could not finish the update.');
+      setText(eAgain, act === 'retry' ? 'Retry' : 'Check again');
+      show(eAgain, act !== 'open_releases');
+      show(eReleases, act === 'open_releases');
+      show(failed, !asking && !isReady && !u.notice && !!u.error);
+      /* 026-L5-update-retry end */
     });
     return el;
   }
@@ -2595,7 +2611,11 @@
     let notesUrl = '', releasesUrl = 'https://github.com/arcticloud/heffy/releases';
     const notes = button('What’s new', '', () => notesUrl && openUrl(notesUrl));
     const title = h('div', { class: 't' });
-    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check));
+    /* 026-L5-update-retry start */
+    const again = answerButtons(() => 0, () => true)('Retry', 'primary', () => ({ type: 'check_updates' }));
+    const releasesBtn = button('Open releases', 'primary', () => openUrl(releasesUrl));
+    const status = h('div', { class: 'r' }, h('div', { class: 'lbl' }, title, state, bar, said), h('div', { class: 'ctl' }, restart, notes, check, again, releasesBtn));
+    /* 026-L5-update-retry end */
     const auto = row('Update automatically', 'Once a day Heffy downloads a new version from GitHub. It installs only when you quit Heffy or press Restart.',
       switchEl('Update automatically', () => S().update_auto === true, (on) => save({ update_auto: on })));
     // Off until the person answers the panel's notice or turns it on here.
@@ -2627,6 +2647,14 @@
       setText(check, u.phase === 'checking' ? 'Checking…' : 'Check now');
       // Also while an update waits: a newer one replaces it.
       show(check, !u.admin);
+      /* 026-L5-update-retry start */
+      const act = u.action || (u.error ? 'retry' : 'check_again');
+      show(check, !u.admin && !u.error);
+      show(again, !u.admin && !!u.error && act !== 'open_releases');
+      show(releasesBtn, !u.admin && !!u.error && act === 'open_releases');
+      setText(again, act === 'retry' ? 'Retry' : 'Check again');
+      if (!u.error && act === 'check_again' && u.last_check) setText(check, 'Check again');
+      /* 026-L5-update-retry end */
       show(restart, u.phase === 'ready' && !u.admin);
       notesUrl = u.phase === 'ready' || u.phase === 'downloading' ? u.notes_url || '' : '';
       releasesUrl = u.releases_url || releasesUrl;
