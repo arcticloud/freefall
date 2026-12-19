@@ -404,7 +404,7 @@ pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result
 #[cfg(windows)]
 pub fn set_all(hwnds: &[windows::Win32::Foundation::HWND], see: bool) -> Vec<isize> {
     let keys: Vec<isize> = hwnds.iter().map(|h| h.0 as isize).collect();
-    lock().set_all(&keys, see, |h, hide, s| apply(h, hide, s))
+    lock().set_all(&keys, see, apply)
 }
 
 #[cfg(windows)]
@@ -597,7 +597,10 @@ mod tests {
         let mut s = Shield::default();
         let bogus = 0x7fff_2b3c;
         let before = affinity_epoch();
-        assert!(apply(bogus, false, &mut s).is_ok(), "default affinity already fits");
+        assert!(
+            apply(bogus, false, &mut s).is_ok(),
+            "default affinity already fits"
+        );
         assert_eq!(affinity_epoch(), before, "no affinity call was made");
         assert!(s.open.is_empty() && !s.hidden.contains(&bogus));
         // Excluding really asks Windows, which refuses a handle that is not
@@ -652,7 +655,10 @@ mod tests {
         assert_eq!(s.windows[&7], false);
         assert_eq!(s.windows[&8], false);
         assert!(s.hidden.contains(&7) && s.hidden.contains(&8));
-        assert!(s.start_grab().is_empty(), "a nested grab adds nothing: they are hidden");
+        assert!(
+            s.start_grab().is_empty(),
+            "a nested grab adds nothing: they are hidden"
+        );
         s.end_grab();
 
         // The grab ended but the test never asked Windows to restore: one

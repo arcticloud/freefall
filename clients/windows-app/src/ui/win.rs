@@ -517,7 +517,12 @@ fn refresh_webview(controller: &ICoreWebView2Controller, hwnd: HWND) -> bool {
         if r.right - r.left > 2 && r.bottom - r.top > 2 {
             // SetBounds with the very same rect can be dropped as a no-op,
             // so nudge one pixel and set the real rect right after.
-            let nudge = RECT { left: r.left, top: r.top, right: r.right - 1, bottom: r.bottom - 1 };
+            let nudge = RECT {
+                left: r.left,
+                top: r.top,
+                right: r.right - 1,
+                bottom: r.bottom - 1,
+            };
             if controller.SetBounds(nudge).is_err() {
                 return false;
             }
@@ -599,13 +604,21 @@ struct RefreshQueue {
 
 impl RefreshQueue {
     fn new(seen: u64) -> Self {
-        RefreshQueue { seen, pending: Vec::new() }
+        RefreshQueue {
+            seen,
+            pending: Vec::new(),
+        }
     }
 
     /// One UI tick: a new affinity epoch queues every live host first, then
     /// every queued host is tried once and the ones that fail stay for the
     /// next tick. Answers whether any refresh was asked.
-    fn tick(&mut self, epoch: u64, hosts: &[HostPaint], mut refresh: impl FnMut(isize) -> bool) -> bool {
+    fn tick(
+        &mut self,
+        epoch: u64,
+        hosts: &[HostPaint],
+        mut refresh: impl FnMut(isize) -> bool,
+    ) -> bool {
         if epoch != self.seen {
             self.seen = epoch;
             for h in hosts {
@@ -927,7 +940,11 @@ impl Shell {
             let hosts: Vec<HostPaint> = self
                 .hosts
                 .iter()
-                .map(|h| HostPaint { hwnd: h.hwnd.0 as isize, live: h.controller.is_some(), painted: h.painted })
+                .map(|h| HostPaint {
+                    hwnd: h.hwnd.0 as isize,
+                    live: h.controller.is_some(),
+                    painted: h.painted,
+                })
                 .collect();
             let current = &self.hosts;
             let (_, failed) = self.see_heffy.apply(
@@ -975,19 +992,21 @@ impl Shell {
         let hosts: Vec<HostPaint> = self
             .hosts
             .iter()
-            .map(|h| HostPaint { hwnd: h.hwnd.0 as isize, live: h.controller.is_some(), painted: h.painted })
+            .map(|h| HostPaint {
+                hwnd: h.hwnd.0 as isize,
+                live: h.controller.is_some(),
+                painted: h.painted,
+            })
             .collect();
-        self.refresh.tick(
-            epoch,
-            &hosts,
-            |hwnd| match self.hosts.iter().find(|h| h.hwnd.0 as isize == hwnd) {
+        self.refresh.tick(epoch, &hosts, |hwnd| {
+            match self.hosts.iter().find(|h| h.hwnd.0 as isize == hwnd) {
                 Some(h) => match &h.controller {
                     Some(c) => refresh_webview(c, h.hwnd),
                     None => true, // the window has no WebView now: done
                 },
                 None => true, // the window is gone: nothing to refresh
-            },
-        );
+            }
+        });
     }
 
     fn note_update_notice(&mut self) {
@@ -2523,9 +2542,21 @@ mod panel_tests {
         }
         let mut toggle = super::SeeHeffy::new(false);
         let hosts = vec![
-            super::HostPaint { hwnd: 10, live: true, painted: true }, // the panel
-            super::HostPaint { hwnd: 20, live: true, painted: true }, // the Settings window
-            super::HostPaint { hwnd: 30, live: false, painted: false }, // no controller yet
+            super::HostPaint {
+                hwnd: 10,
+                live: true,
+                painted: true,
+            }, // the panel
+            super::HostPaint {
+                hwnd: 20,
+                live: true,
+                painted: true,
+            }, // the Settings window
+            super::HostPaint {
+                hwnd: 30,
+                live: false,
+                painted: false,
+            }, // no controller yet
         ];
         let calls = std::cell::RefCell::new(Vec::<Call>::new());
         fn step(
@@ -2582,15 +2613,24 @@ mod panel_tests {
                 Call::Refresh(20, true),
             ]
         );
-        assert!(hosts[0].painted, "the panel stays painted when the toggle is turned off");
+        assert!(
+            hosts[0].painted,
+            "the panel stays painted when the toggle is turned off"
+        );
 
         // Off -> on again: still painted, refreshed again.
         calls.borrow_mut().clear();
         let (changed, failed) = step(&mut toggle, true, &hosts, &calls, true);
         assert!(changed && failed.is_empty());
         assert_eq!(calls.borrow().len(), 3);
-        assert!(hosts[0].painted && hosts[1].painted, "both painted pages stay painted");
-        assert!(!hosts[2].painted, "a host that had not painted is not marked painted by the toggle");
+        assert!(
+            hosts[0].painted && hosts[1].painted,
+            "both painted pages stay painted"
+        );
+        assert!(
+            !hosts[2].painted,
+            "a host that had not painted is not marked painted by the toggle"
+        );
 
         // Viewing the same value again does nothing.
         calls.borrow_mut().clear();
@@ -2603,8 +2643,16 @@ mod panel_tests {
         calls.borrow_mut().clear();
         let (changed, failed) = step(&mut toggle, false, &hosts, &calls, false);
         assert!(changed);
-        assert_eq!(calls.borrow()[0], Call::Affinity(false, vec![10, 20, 30]), "protection first");
-        assert_eq!(failed, vec![10, 20], "both live hosts failed and are retried later");
+        assert_eq!(
+            calls.borrow()[0],
+            Call::Affinity(false, vec![10, 20, 30]),
+            "protection first"
+        );
+        assert_eq!(
+            failed,
+            vec![10, 20],
+            "both live hosts failed and are retried later"
+        );
     }
 
     /// Owner bug 4, review: a WebView2 refresh that fails (a refused nudge
@@ -2614,9 +2662,21 @@ mod panel_tests {
     #[test]
     fn a_failed_webview_refresh_is_retried_on_the_next_ticks_until_it_succeeds() {
         let hosts = [
-            super::HostPaint { hwnd: 10, live: true, painted: true },
-            super::HostPaint { hwnd: 20, live: true, painted: true },
-            super::HostPaint { hwnd: 30, live: false, painted: false },
+            super::HostPaint {
+                hwnd: 10,
+                live: true,
+                painted: true,
+            },
+            super::HostPaint {
+                hwnd: 20,
+                live: true,
+                painted: true,
+            },
+            super::HostPaint {
+                hwnd: 30,
+                live: false,
+                painted: false,
+            },
         ];
         let tries = std::cell::RefCell::new(Vec::<isize>::new());
         let ok10 = std::cell::Cell::new(false);
