@@ -17,30 +17,43 @@ use crate::contracts::{UiAction, UpdateView};
 use crate::update::retry::{self, ErrorClass, Stage};
 use crate::update::{self, Folder, Offer, Outcome, Staged, UpdateMsg, UpdateReq};
 
-/// Writes one stage's result to `%LOCALAPPDATA%\Heffy\update-result.json`.
-fn record_stage(local: &std::path::Path, stage: Stage, version: &str, _started: f64, outcome: Result<&str, &str>) {
-    let (ok, message) = match outcome {
-        Ok(m) => (true, m),
-        Err(m) => (false, m),
-    };
-    let class = if ok {
-        String::new()
-    } else {
-        retry::classify(message).as_str().to_string()
-    };
+/// Writes one attempt's result to `%LOCALAPPDATA%\Heffy\update-result.json`:
+/// the stage, its real attempt number, the class, the versions, when the
+/// stage started and when the attempt ended.
+fn record(local: &std::path::Path, stage: Stage, started: f64, a: &retry::AttemptRecord) {
     let attempt = retry::Attempt {
         stage: stage.as_str(),
-        attempt: 1,
-        error_class: &class,
-        ok,
-        message: message.to_string(),
+        attempt: a.attempt,
+        error_class: if a.ok { "" } else { a.class.as_str() },
+        ok: a.ok,
+        message: a.message.clone(),
         current: CURRENT.to_string(),
-        version: version.to_string(),
-        at: now_unix(),
+        version: a.version.clone(),
+        started,
+        at: a.at,
     };
     if let Err(e) = retry::record_update_result(local, &attempt) {
         log(&format!("update: could not write the result file ({e})"));
     }
+}
+
+/// A failure the controller hit itself (the folder, the kept files, the
+/// installer): it counts as the next attempt after the brain's, with its own
+/// time, so the diagnostics never show the stage as untouched.
+fn record_failed(local: &std::path::Path, stage: Stage, started: f64, version: &str, after: usize, message: &str) {
+    record(
+        local,
+        stage,
+        started,
+        &retry::AttemptRecord {
+            attempt: after + 1,
+            ok: false,
+            class: retry::classify(message),
+            message: message.to_string(),
+            version: version.to_string(),
+            at: now_unix(),
+        },
+    );
 }
 
 /// This app's version: what an update must be strictly newer than.
@@ -82,6 +95,12 @@ pub(super) struct Updates {
     /// When the running stage started (Unix seconds) and which version it is for.
     result_started: f64,
     result_version: String,
+    /// How many attempts the running stage has made (the brain reports each
+    /// one; the controller's own failures count after them).
+    result_attempts: usize,
+    /// The answer is “there is a release, but not for this copy”: the one
+    /// action is the releases page, never Check again.
+    release_only: bool,
 }
 
 impl Controller {
@@ -90,6 +109,8 @@ impl Controller {
     pub(super) fn updates_start(&mut self) {
         self.upd.local = self.ports.local_dir.clone();
         self.upd.started = Some(Instant::now());
+        self.upd.result_attempts = 0;
+        self.upd.release_only = false;
         if self.ports.updates.elevated() {
             log("update: Heffy runs as administrator; updates are off");
             return;
@@ -164,8 +185,10 @@ impl Controller {
         self.upd.phase = Phase::Checking;
         self.upd.message.clear();
         self.upd.error = false;
+        self.upd.release_only = false;
         self.upd.result_started = now_unix();
         self.upd.result_version.clear();
+        self.upd.result_attempts = 0;
         // The time is kept before the answer, so a check that keeps failing
         // still asks GitHub only once a day.
         self.upd.last_check = now_unix();
@@ -189,8 +212,25 @@ impl Controller {
             }
             UpdateMsg::Downloaded(o) if matches!(self.upd.phase, Phase::Downloading(_)) => self.downloaded(o),
             UpdateMsg::Verified(o) if self.upd.phase == Phase::Verifying => self.reverified(o),
+            // One attempt of one stage ended: written with its real number,
+            // the stage's start and the versions (recorded when it happened,
+            // not once at the end).
+            UpdateMsg::Attempted(stage, rec) => self.update_attempted(stage, rec),
             _ => {}
         }
+    }
+
+    /// One attempt of one stage ended: written with its real number, the
+    /// stage's start and the target version (the worker knows the version
+    /// only once the answer names it; the controller fills in what it knows).
+    fn update_attempted(&mut self, stage: Stage, rec: retry::AttemptRecord) {
+        self.upd.result_attempts = self.upd.result_attempts.max(rec.attempt);
+        let mut rec = rec;
+        if rec.version.is_empty() {
+            rec.version = self.upd.result_version.clone();
+        }
+        let (local, started) = (self.upd.local.clone(), self.upd.result_started);
+        record(&local, stage, started, &rec);
     }
 
     fn checked(&mut self, o: Outcome) {
@@ -198,15 +238,18 @@ impl Controller {
         let waiting = std::mem::take(&mut self.upd.resume);
         let back = if waiting { Phase::Ready } else { Phase::Idle };
         self.upd.phase = back.clone();
+        // The brain's attempts of this stage were recorded as they happened
+        // (UpdateMsg::Attempted); only the controller's own failures are
+        // recorded here, as the next attempt.
+        let after = self.upd.result_attempts;
         let started = self.upd.result_started;
         let local = self.upd.local.clone();
         match o {
             Outcome::Available(offer) => {
                 log(&format!("update: Heffy {} is available", offer.version));
-                let said = format!("Heffy {} is available.", offer.version);
-                record_stage(&local, Stage::Check, &offer.version, started, Ok(&said));
                 if !self.ports.updates.can_install() {
                     self.upd.message = format!("Heffy {} is out. Get it from the releases page.", offer.version);
+                    self.upd.release_only = true;
                     return;
                 }
                 if waiting
@@ -220,29 +263,34 @@ impl Controller {
                     return;
                 }
                 if let Err(e) = Folder::open(&self.upd.local, true) {
+                    record_failed(&local, Stage::Check, started, "", after, &e);
                     return self.check_failed(e, back);
                 }
                 self.upd.resume = waiting;
                 self.upd.phase = Phase::Downloading(0.0);
                 self.upd.result_started = now_unix();
                 self.upd.result_version = offer.version.clone();
+                self.upd.result_attempts = 0;
                 self.ports.updates.send(UpdateReq::Download {
                     current: CURRENT.into(),
                     local: self.upd.local.clone(),
                 });
                 self.upd.offer = Some(offer);
             }
-            Outcome::UpToDate(m) | Outcome::NoBuild(m) | Outcome::NoKey(m) => {
+            Outcome::UpToDate(m) => {
                 log("update: nothing to install");
-                record_stage(&local, Stage::Check, "", started, Ok(&m));
                 self.upd.message = m;
             }
-            Outcome::Failed(m) => {
-                record_stage(&local, Stage::Check, "", started, Err(&m));
-                self.check_failed(m, back);
+            // A release exists but not for this copy (or it cannot be
+            // verified at all): the releases page is the one next action.
+            Outcome::NoBuild(m) | Outcome::NoKey(m) => {
+                log("update: nothing to install");
+                self.upd.message = m;
+                self.upd.release_only = true;
             }
+            Outcome::Failed(m) => self.check_failed(m, back),
             Outcome::Downloaded(_) | Outcome::Verified(_) => {
-                record_stage(&local, Stage::Check, "", started, Err(update::UNREADABLE));
+                record_failed(&local, Stage::Check, started, "", after, update::UNREADABLE);
                 self.check_failed(update::UNREADABLE.into(), back)
             }
         }
@@ -270,28 +318,28 @@ impl Controller {
     fn downloaded(&mut self, o: Outcome) {
         self.upd.phase = Phase::Idle;
         let waiting = std::mem::take(&mut self.upd.resume);
+        let after = self.upd.result_attempts;
         let started = self.upd.result_started;
         let local = self.upd.local.clone();
         let target = self.upd.result_version.clone();
         let offer = match o {
             Outcome::Downloaded(offer) => offer,
-            Outcome::Failed(m) => {
-                record_stage(&local, Stage::Download, &target, started, Err(&m));
-                return self.download_failed(m, waiting);
-            }
+            // The brain's attempts were recorded as they happened; only a
+            // failure the controller hit itself is recorded here.
+            Outcome::Failed(m) => return self.download_failed(m, waiting),
             _ => {
-                record_stage(&local, Stage::Download, &target, started, Err(update::UNREADABLE));
+                record_failed(&local, Stage::Download, started, &target, after, update::UNREADABLE);
                 return self.download_failed(update::UNREADABLE.into(), waiting);
             }
         };
         let f = match Folder::open(&self.upd.local, false) {
             Ok(Some(f)) => f,
             Ok(None) => {
-                record_stage(&local, Stage::Download, &target, started, Err(update::UNREADABLE));
+                record_failed(&local, Stage::Download, started, &target, after, update::UNREADABLE);
                 return self.download_failed(update::UNREADABLE.into(), waiting);
             }
             Err(e) => {
-                record_stage(&local, Stage::Download, &target, started, Err(&e));
+                record_failed(&local, Stage::Download, started, &target, after, &e);
                 return self.download_failed(e, waiting);
             }
         };
@@ -302,14 +350,12 @@ impl Controller {
             .as_ref()
             .is_some_and(|w| w.sha256 == offer.sha256 && w.size == offer.size && w.version == offer.version);
         if !same || !self.kept_here(&f, &offer) {
-            record_stage(&local, Stage::Download, &target, started, Err(update::UNREADABLE));
+            record_failed(&local, Stage::Download, started, &target, after, update::UNREADABLE);
             f.clean(&[]);
             self.upd.staged = None;
             return self.update_failed(update::UNREADABLE.into());
         }
         let staged = Staged::of(&offer);
-        let said = format!("Heffy {} is downloaded and verified.", staged.version);
-        record_stage(&local, Stage::Download, &staged.version, started, Ok(&said));
         f.clean(&staged.files());
         f.remove(update::DECLINED_FILE);
         log(&format!("update: Heffy {} is downloaded and verified", staged.version));
@@ -326,24 +372,25 @@ impl Controller {
     /// case is that it was installed).
     fn reverified(&mut self, o: Outcome) {
         self.upd.phase = Phase::Idle;
+        let after = self.upd.result_attempts;
         let started = self.upd.result_started;
         let target = self.upd.result_version.clone();
         let local = self.upd.local.clone();
         let Ok(Some(f)) = Folder::open(&self.upd.local, false) else {
-            record_stage(
+            record_failed(
                 &local,
                 Stage::Verify,
-                &target,
                 started,
-                Err("The updates folder is not available."),
+                &target,
+                after,
+                "The updates folder is not available.",
             );
-            return;
+            // The person sees why the waiting update was dropped.
+            return self.update_failed("The updates folder is not available.".into());
         };
         match o {
             Outcome::Verified(offer) if self.kept_here(&f, &offer) => {
                 let staged = Staged::of(&offer);
-                let said = format!("Heffy {} is verified again.", staged.version);
-                record_stage(&local, Stage::Verify, &staged.version, started, Ok(&said));
                 f.clean(&staged.files());
                 log(&format!(
                     "update: Heffy {} is downloaded, verified again, and waits to be installed",
@@ -353,15 +400,19 @@ impl Controller {
                 self.upd.staged = Some(staged);
                 self.upd.phase = Phase::Ready;
             }
+            // A kept download that fails its second check is said, not
+            // dropped in silence: the panel shows the reason and the one
+            // next action, and the folder is emptied.
             Outcome::Failed(m) => {
-                record_stage(&local, Stage::Verify, &target, started, Err(&m));
                 log("update: the kept download did not verify again and was removed");
                 f.clean(&[]);
+                self.update_failed(m);
             }
             _ => {
-                record_stage(&local, Stage::Verify, &target, started, Err(update::UNREADABLE));
+                record_failed(&local, Stage::Verify, started, &target, after, update::UNREADABLE);
                 log("update: the kept download did not verify again and was removed");
                 f.clean(&[]);
+                self.update_failed(update::UNREADABLE.into());
             }
         }
     }
@@ -467,7 +518,7 @@ impl Controller {
             }
             Err(e) => {
                 log("update: the installer could not be started");
-                record_stage(&self.upd.local, Stage::Install, &s.version, now_unix(), Err(&e));
+                record_failed(&self.upd.local, Stage::Install, now_unix(), &s.version, 0, &e);
                 self.upd.staged = None;
                 self.upd.phase = Phase::Idle;
                 if let Ok(Some(f)) = Folder::open(&self.upd.local, false) {
@@ -491,7 +542,15 @@ impl Controller {
                 log(&format!("update: installing Heffy {} after quitting", s.version));
                 self.upd.phase = Phase::Installing;
             }
-            Err(_) => log("update: the installer could not be started at quit"),
+            Err(e) => {
+                log("update: the installer could not be started at quit");
+                record_failed(&self.upd.local, Stage::Install, now_unix(), &s.version, 0, &e);
+                // The installer did not run, so nothing was installed: the
+                // download stays in the folder, and the next start verifies
+                // it again and offers it once more.
+                self.upd.message = e;
+                self.upd.error = true;
+            }
         }
     }
 
@@ -520,12 +579,19 @@ impl Controller {
             (_, Some(o)) => (o.version.clone(), o.size, o.notes_url.clone()),
             _ => (String::new(), 0, String::new()),
         };
-        let class: Option<ErrorClass> = if u.error {
-            Some(retry::classify(&u.message))
+        // A release this copy cannot take is answered by the releases page,
+        // never by Check again; every failure gets the action its class asks
+        // for.
+        let action = if u.release_only {
+            retry::Action::OpenReleases
         } else {
-            None
+            let class: Option<ErrorClass> = if u.error {
+                Some(retry::classify(&u.message))
+            } else {
+                None
+            };
+            retry::action_for(class, self.ports.updates.can_install(), &u.message)
         };
-        let action = retry::action_for(class, self.ports.updates.can_install(), &u.message);
         UpdateView {
             phase: phase.into(),
             version,
