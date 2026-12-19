@@ -43,9 +43,9 @@ DEFAULT_KEY_ENVS: dict[str, list[str]] = {
     # to Ollama's address ([keys] ollama = "NAME" picks another variable).
     "ollama": ["OLLAMA_API_KEY"],
     "deepgram": ["DEEPGRAM_API_KEY"],
-    # Speech-to-text only: Groq's and AssemblyAI's transcription, and the
-    # user's own OpenAI-compatible speech server (its key is optional).
-    "groq": ["GROQ_API_KEY"],
+    # Speech-to-text only: AssemblyAI's transcription and the user's own
+    # OpenAI-compatible speech server (its key is optional). Groq's key is
+    # above (one key for the planner and its transcription).
     "assemblyai": ["ASSEMBLYAI_API_KEY"],
     "custom-stt": ["CUSTOM_STT_API_KEY"],
     "typesafe": ["TYPESAFE_API_KEY"],

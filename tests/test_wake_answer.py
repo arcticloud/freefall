@@ -19,7 +19,7 @@ from heffy.server import session as session_mod
 from heffy.server import wake_listen
 from heffy.server.dispatch import WireGate
 from heffy.server.wake_listen import SOUNDS, voice_answer
-from test_wake import QUIET, SPEECH, ScriptedDetector, mic, new_session, settle
+from test_wake import QUIET, SPEECH, mic, new_session, settle
 
 
 def answers(text, want):

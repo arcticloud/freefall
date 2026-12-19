@@ -22,7 +22,7 @@ from heffy.server import session as session_mod
 from heffy.server import wake_listen
 from heffy.server.session import history_hint
 from test_wake import QUIET, SPEECH, ScriptedDetector, mic, new_session, settle
-from test_server import ack, client, send, until
+from test_server import ack, client, until
 from test_background_recovery import planner
 from brain_host import as_brain_host
 
