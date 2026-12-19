@@ -364,9 +364,9 @@ pub struct Shell {
     /// The model may see Heffy's windows (`see_heffy`): their
     /// display affinity, as the overlay's.
     see_heffy: SeeHeffy,
-    /// The shield's affinity epoch last answered for: when Windows really
-    /// changed a window's display affinity, live WebViews are refreshed.
-    affinity_seen: u64,
+    /// WebView2 refreshes owed after the display affinity changed, with the
+    /// shield's affinity epoch last answered for.
+    refresh: RefreshQueue,
     panel_visible: bool,
     panel_hidden_at: Option<Instant>,
     /// The question the panel last showed while it was open (U3-10).
@@ -505,17 +505,24 @@ fn set_capture_affinity(hwnd: HWND, visible: bool) {
 /// can stop compositing and leave a grey empty rectangle until it is told
 /// again (the "Let the model see Heffy" toggle did this to the panel). The
 /// page itself stays: no reload, no pause, `painted` stays as it was.
-fn refresh_webview(controller: &ICoreWebView2Controller, hwnd: HWND) {
+/// Answers whether the whole refresh went through: a refused nudge or a
+/// refused bounds restore leaves the host undersized, and the caller must
+/// retry it later instead of treating the host as refreshed.
+fn refresh_webview(controller: &ICoreWebView2Controller, hwnd: HWND) -> bool {
     unsafe {
-        let _ = controller.NotifyParentWindowPositionChanged();
+        if controller.NotifyParentWindowPositionChanged().is_err() {
+            return false;
+        }
         let r = client_rect(hwnd);
         if r.right - r.left > 2 && r.bottom - r.top > 2 {
             // SetBounds with the very same rect can be dropped as a no-op,
             // so nudge one pixel and set the real rect right after.
             let nudge = RECT { left: r.left, top: r.top, right: r.right - 1, bottom: r.bottom - 1 };
-            let _ = controller.SetBounds(nudge);
+            if controller.SetBounds(nudge).is_err() {
+                return false;
+            }
         }
-        let _ = controller.SetBounds(r);
+        controller.SetBounds(r).is_ok()
     }
 }
 
@@ -547,27 +554,88 @@ impl SeeHeffy {
         self.on
     }
 
-    /// Applies `on` when it changed: asks `affinity` for every window and
-    /// `refresh` for every live WebView2 host. Answers whether it changed.
-    /// Every host keeps its `painted` state.
+    /// Applies `on` when it changed, in two phases so a capture that starts
+    /// during the change cannot mix the two policies (owner bug 4, review):
+    /// first the affinity of every top-level window is set in one shield
+    /// transaction, then every live WebView2 host is refreshed. Every host
+    /// keeps its `painted` state. Answers whether the toggle changed, and
+    /// which live hosts failed to refresh (they are retried on the next UI
+    /// ticks).
     fn apply(
         &mut self,
         on: bool,
-        hosts: &mut [HostPaint],
-        mut affinity: impl FnMut(isize, bool),
-        mut refresh: impl FnMut(isize),
-    ) -> bool {
+        hosts: &[HostPaint],
+        affinity: impl FnOnce(&[isize], bool),
+        mut refresh: impl FnMut(isize) -> bool,
+    ) -> (bool, Vec<isize>) {
         if self.on == on {
-            return false;
+            return (false, Vec::new());
         }
         self.on = on;
+        let hwnds: Vec<isize> = hosts.iter().map(|h| h.hwnd).collect();
+        affinity(&hwnds, on);
+        let mut failed = Vec::new();
         for h in hosts.iter() {
-            affinity(h.hwnd, on);
-            if h.live {
-                refresh(h.hwnd);
+            if h.live && !refresh(h.hwnd) {
+                failed.push(h.hwnd);
             }
         }
+        (true, failed)
+    }
+}
+
+/// WebView2 refreshes owed after the display affinity changed: on a new
+/// affinity epoch every live host is queued, and a host whose refresh failed
+/// (a refused nudge or bounds restore) stays queued and is retried on the
+/// next UI ticks, so it cannot sit undersized until the next change (owner
+/// bug 4, review).
+#[derive(Debug)]
+struct RefreshQueue {
+    /// The shield's affinity epoch the queue last answered for.
+    seen: u64,
+    /// Hosts (by HWND) still owed a successful refresh.
+    pending: Vec<isize>,
+}
+
+impl RefreshQueue {
+    fn new(seen: u64) -> Self {
+        RefreshQueue { seen, pending: Vec::new() }
+    }
+
+    /// One UI tick: a new affinity epoch queues every live host first, then
+    /// every queued host is tried once and the ones that fail stay for the
+    /// next tick. Answers whether any refresh was asked.
+    fn tick(&mut self, epoch: u64, hosts: &[HostPaint], mut refresh: impl FnMut(isize) -> bool) -> bool {
+        if epoch != self.seen {
+            self.seen = epoch;
+            for h in hosts {
+                if h.live && !self.pending.contains(&h.hwnd) {
+                    self.pending.push(h.hwnd);
+                }
+            }
+        }
+        if self.pending.is_empty() {
+            return false;
+        }
+        let queue = std::mem::take(&mut self.pending);
+        let mut failed = Vec::new();
+        for hwnd in queue {
+            if !refresh(hwnd) {
+                failed.push(hwnd);
+            }
+        }
+        self.pending = failed;
         true
+    }
+
+    /// The toggle just queued its own immediate refreshes: failed hosts
+    /// land here and are retried like every other owed refresh.
+    fn hold(&mut self, failed: &[isize]) {
+        for &hwnd in failed {
+            if !self.pending.contains(&hwnd) {
+                self.pending.push(hwnd);
+            }
+        }
     }
 }
 
@@ -783,7 +851,7 @@ impl Shell {
             hook: None,
             recording: false,
             see_heffy: SeeHeffy::new(false),
-            affinity_seen: super::shield::affinity_epoch(),
+            refresh: RefreshQueue::new(super::shield::affinity_epoch()),
             panel_visible: false,
             panel_hidden_at: None,
             confirm_seen: None,
@@ -856,29 +924,35 @@ impl Shell {
         }
         self.view = view.clone();
         if view.settings.see_heffy != self.see_heffy.on() {
-            let mut hosts: Vec<HostPaint> = self
+            let hosts: Vec<HostPaint> = self
                 .hosts
                 .iter()
                 .map(|h| HostPaint { hwnd: h.hwnd.0 as isize, live: h.controller.is_some(), painted: h.painted })
                 .collect();
             let current = &self.hosts;
-            self.see_heffy.apply(
+            let (_, failed) = self.see_heffy.apply(
                 view.settings.see_heffy,
-                &mut hosts,
-                // Top-level window only; WebView2 keeps painting the page.
-                |hwnd, see| set_capture_affinity(HWND(hwnd as *mut _), see),
+                &hosts,
+                // One shield transaction: every top-level window's affinity
+                // (top-level windows only, WebView2 keeps painting the page)
+                // is set before any WebView2 call, so a capture that starts
+                // during the change sees the finished policy, never a mix.
+                |hwnds, see| {
+                    let hwnds: Vec<HWND> = hwnds.iter().map(|h| HWND(*h as *mut _)).collect();
+                    super::shield::set_all(&hwnds, see);
+                },
                 |hwnd| {
                     if let Some(h) = current.iter().find(|h| h.hwnd.0 as isize == hwnd) {
                         if let Some(c) = &h.controller {
-                            refresh_webview(c, h.hwnd);
+                            return refresh_webview(c, h.hwnd);
                         }
                     }
+                    true
                 },
             );
-            // The toggle never resets a page that had drawn.
-            for (h, p) in self.hosts.iter_mut().zip(hosts.iter()) {
-                h.painted = p.painted;
-            }
+            // A host that could not be refreshed is retried on the next UI
+            // ticks instead of sitting undersized until the next change.
+            self.refresh.hold(&failed);
         }
         self.update_tip();
         self.push_view();
@@ -898,15 +972,22 @@ impl Shell {
     /// painting instead of turning into a grey rectangle.
     fn refresh_after_affinity(&mut self) {
         let epoch = super::shield::affinity_epoch();
-        if epoch == self.affinity_seen {
-            return;
-        }
-        self.affinity_seen = epoch;
-        for i in 0..self.hosts.len() {
-            if let Some(c) = &self.hosts[i].controller {
-                refresh_webview(c, self.hosts[i].hwnd);
-            }
-        }
+        let hosts: Vec<HostPaint> = self
+            .hosts
+            .iter()
+            .map(|h| HostPaint { hwnd: h.hwnd.0 as isize, live: h.controller.is_some(), painted: h.painted })
+            .collect();
+        self.refresh.tick(
+            epoch,
+            &hosts,
+            |hwnd| match self.hosts.iter().find(|h| h.hwnd.0 as isize == hwnd) {
+                Some(h) => match &h.controller {
+                    Some(c) => refresh_webview(c, h.hwnd),
+                    None => true, // the window has no WebView now: done
+                },
+                None => true, // the window is gone: nothing to refresh
+            },
+        );
     }
 
     fn note_update_notice(&mut self) {
@@ -2425,59 +2506,147 @@ mod panel_tests {
     }
 
     /// Owner bug 4: toggling "Let the model see Heffy" on, off and on again
-    /// puts the affinity on every top-level window, refreshes each live
-    /// WebView2 host so it keeps painting, and never resets the panel's
-    /// painted state (no grey empty rectangle).
+    /// sets the affinity of every top-level window in one shield transaction
+    /// BEFORE any WebView2 call (a capture that starts during the change
+    /// cannot include a window under the old policy), refreshes each live
+    /// WebView2 host so it keeps painting, reports the hosts whose refresh
+    /// failed, and never resets the panel's painted state (no grey empty
+    /// rectangle).
     #[test]
     fn toggling_see_heffy_keeps_the_panel_painted_and_refreshes_the_webview() {
+        #[derive(Debug, PartialEq)]
+        enum Call {
+            /// One shield transaction with the affinity for every window.
+            Affinity(bool, Vec<isize>),
+            /// One WebView2 host refresh; the bool is the refresh result.
+            Refresh(isize, bool),
+        }
         let mut toggle = super::SeeHeffy::new(false);
-        let mut hosts = vec![
+        let hosts = vec![
             super::HostPaint { hwnd: 10, live: true, painted: true }, // the panel
             super::HostPaint { hwnd: 20, live: true, painted: true }, // the Settings window
             super::HostPaint { hwnd: 30, live: false, painted: false }, // no controller yet
         ];
+        let calls = std::cell::RefCell::new(Vec::<Call>::new());
         fn step(
             toggle: &mut super::SeeHeffy,
             on: bool,
-            hosts: &mut [super::HostPaint],
-        ) -> (bool, Vec<(isize, bool)>, Vec<isize>) {
-            let mut affinity = Vec::new();
-            let mut refreshed = Vec::new();
-            let changed = toggle.apply(on, hosts, |h, s| affinity.push((h, s)), |h| refreshed.push(h));
-            (changed, affinity, refreshed)
+            hosts: &[super::HostPaint],
+            calls: &std::cell::RefCell<Vec<Call>>,
+            refresh_ok: bool,
+        ) -> (bool, Vec<isize>) {
+            let (changed, failed) = toggle.apply(
+                on,
+                hosts,
+                |hwnds, on| calls.borrow_mut().push(Call::Affinity(on, hwnds.to_vec())),
+                |h| {
+                    calls.borrow_mut().push(Call::Refresh(h, refresh_ok));
+                    refresh_ok
+                },
+            );
+            (changed, failed)
         }
 
         // The first view already carries the value the shell started with.
-        let (changed, aff, refr) = step(&mut toggle, false, &mut hosts);
+        let (changed, failed) = step(&mut toggle, false, &hosts, &calls, true);
         assert!(!changed);
-        assert!(aff.is_empty() && refr.is_empty(), "no change, no work");
+        assert!(failed.is_empty());
+        assert!(calls.borrow().is_empty(), "no change, no work");
 
-        // Off -> on: affinity on each top-level window, refresh of live hosts.
-        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
-        assert!(changed);
-        assert_eq!(aff, vec![(10, true), (20, true), (30, true)]);
-        assert_eq!(refr, vec![10, 20], "only hosts with a WebView2 are refreshed");
+        // Off -> on: ONE affinity transaction over every window comes before
+        // any WebView2 refresh; only hosts with a WebView2 are refreshed.
+        let (changed, failed) = step(&mut toggle, true, &hosts, &calls, true);
+        assert!(changed && failed.is_empty());
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                Call::Affinity(true, vec![10, 20, 30]),
+                Call::Refresh(10, true),
+                Call::Refresh(20, true),
+            ],
+            "every window protected in one transaction, then the WebViews"
+        );
         assert!(hosts[0].painted, "the panel stays painted");
         assert!(toggle.on());
 
-        // On -> off: same, with false; the panel still stays painted.
-        let (changed, aff, refr) = step(&mut toggle, false, &mut hosts);
-        assert!(changed);
+        // On -> off: same phases, with false; the panel still stays painted.
+        calls.borrow_mut().clear();
+        let (changed, failed) = step(&mut toggle, false, &hosts, &calls, true);
+        assert!(changed && failed.is_empty());
         assert!(!toggle.on());
-        assert_eq!(aff, vec![(10, false), (20, false), (30, false)]);
-        assert_eq!(refr, vec![10, 20]);
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                Call::Affinity(false, vec![10, 20, 30]),
+                Call::Refresh(10, true),
+                Call::Refresh(20, true),
+            ]
+        );
         assert!(hosts[0].painted, "the panel stays painted when the toggle is turned off");
 
         // Off -> on again: still painted, refreshed again.
-        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
-        assert!(changed);
-        assert_eq!(aff, vec![(10, true), (20, true), (30, true)]);
-        assert_eq!(refr, vec![10, 20]);
+        calls.borrow_mut().clear();
+        let (changed, failed) = step(&mut toggle, true, &hosts, &calls, true);
+        assert!(changed && failed.is_empty());
+        assert_eq!(calls.borrow().len(), 3);
         assert!(hosts[0].painted && hosts[1].painted, "both painted pages stay painted");
         assert!(!hosts[2].painted, "a host that had not painted is not marked painted by the toggle");
 
         // Viewing the same value again does nothing.
-        let (changed, aff, refr) = step(&mut toggle, true, &mut hosts);
-        assert!(!changed && aff.is_empty() && refr.is_empty());
+        calls.borrow_mut().clear();
+        let (changed, failed) = step(&mut toggle, true, &hosts, &calls, true);
+        assert!(!changed && failed.is_empty());
+        assert!(calls.borrow().is_empty());
+
+        // A host whose refresh fails is reported for the retry queue, after
+        // the affinity transaction has already protected every window.
+        calls.borrow_mut().clear();
+        let (changed, failed) = step(&mut toggle, false, &hosts, &calls, false);
+        assert!(changed);
+        assert_eq!(calls.borrow()[0], Call::Affinity(false, vec![10, 20, 30]), "protection first");
+        assert_eq!(failed, vec![10, 20], "both live hosts failed and are retried later");
+    }
+
+    /// Owner bug 4, review: a WebView2 refresh that fails (a refused nudge
+    /// or bounds restore) is retried on the next UI ticks until it
+    /// succeeds, so a host cannot sit undersized until the next change. A
+    /// new affinity epoch queues every live host again.
+    #[test]
+    fn a_failed_webview_refresh_is_retried_on_the_next_ticks_until_it_succeeds() {
+        let hosts = [
+            super::HostPaint { hwnd: 10, live: true, painted: true },
+            super::HostPaint { hwnd: 20, live: true, painted: true },
+            super::HostPaint { hwnd: 30, live: false, painted: false },
+        ];
+        let tries = std::cell::RefCell::new(Vec::<isize>::new());
+        let ok10 = std::cell::Cell::new(false);
+        let mut refresh = |h: isize| -> bool {
+            tries.borrow_mut().push(h);
+            if h == 10 && !ok10.get() {
+                ok10.set(true);
+                return false;
+            }
+            true
+        };
+        let mut queue = super::RefreshQueue::new(0);
+        // New epoch: every live host is queued and tried once; the failed
+        // one stays queued.
+        assert!(queue.tick(1, &hosts, &mut refresh), "refreshes were asked");
+        assert_eq!(*tries.borrow(), vec![10, 20], "only live hosts are tried");
+        // Same epoch, one tick later: only the failed host is retried, and
+        // it succeeds now.
+        assert!(queue.tick(1, &hosts, &mut refresh));
+        assert_eq!(*tries.borrow(), vec![10, 20, 10]);
+        // Nothing is owed any more: a tick on the same epoch asks nothing.
+        assert!(!queue.tick(1, &hosts, &mut refresh));
+        assert_eq!(*tries.borrow(), vec![10, 20, 10]);
+        // A later epoch queues every live host again.
+        assert!(queue.tick(2, &hosts, &mut refresh));
+        assert_eq!(*tries.borrow(), vec![10, 20, 10, 10, 20]);
+        // Hosts the toggle's own immediate refresh failed for join the
+        // queue and are retried without waiting for a new epoch.
+        queue.hold(&[15, 10]);
+        assert!(queue.tick(2, &hosts, &mut refresh));
+        assert_eq!(*tries.borrow(), vec![10, 20, 10, 10, 20, 15, 10]);
     }
 }

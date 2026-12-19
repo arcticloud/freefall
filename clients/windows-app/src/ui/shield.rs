@@ -237,6 +237,41 @@ impl Shield {
         }
     }
 
+    /// One shield transaction (owner bug 4, review): every window's
+    /// permission is updated and its affinity applied while the shield stays
+    /// locked, so a grab that starts during the change sees the finished
+    /// policy, not a mix of the old and the new one. `apply_one` really sets
+    /// the affinity (the free `apply` does it and does the bookkeeping).
+    /// Answers the keys whose affinity really changed, for the WebView
+    /// refresh; failures are reported and never stop the other windows.
+    #[cfg(windows)]
+    fn set_all(
+        &mut self,
+        keys: &[isize],
+        see: bool,
+        mut apply_one: impl FnMut(isize, bool, &mut Shield) -> Result<(), String>,
+    ) -> Vec<isize> {
+        let mut changed = Vec::new();
+        let mut visible_change = false;
+        for &key in keys {
+            let hide = self.track(key, see);
+            let was_hidden = self.hidden.contains(&key);
+            let on_screen = visible(key);
+            match apply_one(key, hide, self) {
+                Ok(()) if hide != was_hidden => {
+                    changed.push(key);
+                    visible_change |= on_screen == Some(true);
+                }
+                Err(e) => eprintln!("heffy: {e}"),
+                _ => {}
+            }
+        }
+        if visible_change {
+            self.note_changed_at(Instant::now());
+        }
+        changed
+    }
+
     /// Why frames must be held now: a window that should be out of capture
     /// is not and shows. `shows(hwnd)` is None for a window that is gone.
     pub fn held(&mut self, shows: impl Fn(isize) -> Option<bool>) -> Option<&'static str> {
@@ -358,6 +393,18 @@ pub fn set_affinity(hwnd: windows::Win32::Foundation::HWND, see: bool) -> Result
         s.note_changed_at(Instant::now());
     }
     result
+}
+
+/// One shield transaction for the "Let the model see Heffy" toggle for the
+/// whole shell: every of Heffy's top-level windows gets its permission and
+/// its affinity inside one lock hold, so a capture that starts during the
+/// change sees the finished policy, never a mix of the old and the new one
+/// (owner bug 4, review). Answers the HWNDs whose affinity Windows really
+/// changed, so their WebViews can be refreshed.
+#[cfg(windows)]
+pub fn set_all(hwnds: &[windows::Win32::Foundation::HWND], see: bool) -> Vec<isize> {
+    let keys: Vec<isize> = hwnds.iter().map(|h| h.0 as isize).collect();
+    lock().set_all(&keys, see, |h, hide, s| apply(h, hide, s))
 }
 
 #[cfg(windows)]
@@ -563,6 +610,56 @@ mod tests {
         assert!(apply(bogus, false, &mut s).is_ok());
         assert_eq!(affinity_epoch(), before);
         assert!(!s.open.contains(&bogus));
+    }
+
+    /// Review, owner bug 4: the toggle updates every Heffy window's
+    /// permission and affinity in one transaction, so a grab that starts
+    /// during the change sees the finished policy, not a half-updated mix.
+    /// A fake `apply` stands in for Windows (it does the same bookkeeping);
+    /// the handles are not real windows, so `visible` reads as gone and the
+    /// change stamp only counts once real windows are checked live.
+    #[cfg(windows)]
+    #[test]
+    fn the_toggle_updates_every_window_in_one_transaction() {
+        let mut s = Shield::default();
+        let fake = |h: isize, hide: bool, s: &mut Shield| {
+            s.report(h, hide, true);
+            if hide {
+                s.hidden.insert(h);
+            } else {
+                s.hidden.remove(&h);
+            }
+            Ok(())
+        };
+        s.track(7, false);
+        s.track(8, false);
+        // One call flips every window's permission (and asks Windows for
+        // the affinity of each) before any caller can see the new state.
+        let changed = s.set_all(&[7, 8], true, fake);
+        assert!(changed.is_empty(), "outside a grab nothing was hidden");
+        assert_eq!(s.windows[&7], true);
+        assert_eq!(s.windows[&8], true);
+        // A grab starting right after hides nothing: the finished policy
+        // already lets the model see both windows.
+        assert!(s.start_grab().is_empty());
+        s.end_grab();
+
+        // Hidden again while a grab runs: both windows change in the same
+        // transaction and are out of capture at once.
+        s.start_grab();
+        let changed = s.set_all(&[7, 8], false, fake);
+        assert_eq!(changed, vec![7, 8]);
+        assert_eq!(s.windows[&7], false);
+        assert_eq!(s.windows[&8], false);
+        assert!(s.hidden.contains(&7) && s.hidden.contains(&8));
+        assert!(s.start_grab().is_empty(), "a nested grab adds nothing: they are hidden");
+        s.end_grab();
+
+        // The grab ended but the test never asked Windows to restore: one
+        // transaction puts both windows back at once.
+        let changed = s.set_all(&[7, 8], true, fake);
+        assert_eq!(changed, vec![7, 8]);
+        assert!(s.hidden.is_empty());
     }
 
     #[test]
