@@ -870,7 +870,8 @@ impl Controller {
         let memory = Memory::load(&ports.local_dir);
         // Issue #11: steps the app left running when it last quit become
         // `Uncertain` here, before any session runs again.
-        let ledger = Arc::new(Mutex::new(super::ledger::Ledger::load()));
+        let ledger_file = ports.local_dir.join(super::ledger::FILE);
+        let ledger = Arc::new(Mutex::new(super::ledger::Ledger::load_at(ledger_file)));
         let routines = Routines::load(&ports.local_dir);
         let mut view = AppView {
             settings: settings.clone(),

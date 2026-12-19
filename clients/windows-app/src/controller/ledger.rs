@@ -32,7 +32,7 @@ use heffy_client_core::lines::Line;
 use heffy_client_core::protocol::WireCommand;
 use heffy_client_core::session::{LedgerCall, LedgerHook, LedgerStep};
 
-use crate::settings::{local_dir, read_json, write_json};
+use crate::settings::{read_json, write_json};
 
 /// `ledger.json` beside the history file.
 pub const FILE: &str = "ledger.json";
@@ -104,11 +104,6 @@ impl Ledger {
     /// The ledger of this installation: the saved file, if there is one.
     /// A step that was running when the app last quit never ran to its end
     /// as far as anyone can tell: it becomes `Uncertain`.
-    pub fn load() -> Ledger {
-        Ledger::load_at(local_dir().join(FILE))
-    }
-
-    /// The ledger at `path` (tests name their own folder).
     pub fn load_at(path: PathBuf) -> Ledger {
         let mut l = Ledger::in_memory();
         l.path = Some(path);
