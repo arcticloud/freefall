@@ -299,32 +299,35 @@ def risky(text: str) -> bool:
     return any(_match(t) for t in _risk_readings(text))
 
 
-# Payment and secrets: the questions about these stay a physical click, never
-# a spoken yes (a voice from a video could answer it). Not every risky word:
-# deleting or sending may be answered aloud.
-_PAYMENT_SECRET = re.compile(
-    r"\b(pay(?:s|ing|ment|ments|pal)?|purchas\w*|buy(?:s|ing)?|checkout|check\s+out|orders?|transfers?|wires?|"
-    r"cards?|credit|debit|cvv|cvc|iban|bank\w*|billing|invoice|subscri\w+|donat\w+|withdraw\w*|"
-    r"passwords?|passcodes?|passphrases?|pins?|credentials?|logins?|log[\s-]*in|sign[\s-]*in|(?:api|secret|private)\s+keys?|"
-    r"tokens?|secrets?|2fa|otp|"
-    r"оплат\w*|плат[её]ж\w*|заплат\w*|куп\w+|покупк\w*|заказ\w*|перевод\w*|перевед\w*|карт[аыеуой]\w*|банк\w*|"
-    r"парол\w*|логин\w*|войти|вход|секрет\w*|токен\w*|пин-?код\w*|"
-    r"pago\w*|pagar|comprar?|contraseña\w*|tarjeta\w*|"
-    r"paiement|payer|acheter|mot de passe|carte bancaire|"
-    r"zahl\w+|bezahl\w+|kauf\w*|passwort\w*|kennwort\w*|"
-    r"pagament\w*|pagar|senha\w*|cartão|cartao)\b",
+# A request that only looks, opens or asks ("open the password manager",
+# "show me how to delete a file") names a dangerous word without doing the
+# thing. It starts at once; the steps that follow ask before the dangerous one.
+_HARMLESS_LEAD = re.compile(
+    r"^\W*(?:please\s+|пожалуйста[,\s]+|can you\s+|could you\s+|сможешь\s+|можешь\s+)*"
+    r"(?:open|show|find|search|look\s+up|look\s+for|read|what|how|where|who|why|when|which|explain|tell|scroll|go\s+to|"
+    r"check|list|describe|"
+    r"откро\w+|покаж\w+|найд\w+|найти|пои[сщ]\w+|прочита\w+|прочти\w*|что|как|где|кто|почему|когда|какой|какая|какие|"
+    r"объясни\w*|расскаж\w+|прокрут\w+|проверь\w*|перейд\w+|выведи|перечисли)\b",
     re.I,
 )
-_PAYMENT_SECRET_PLAIN = re.compile(
-    "付款|支付|购买|密码|密碼|转账|轉帳|购物|支払|購入|決済|パスワード|送金|結済|결제|구매|비밀번호|송금|"
-    "دفع|شراء|كلمة المرور|كلمة السر|भुगतान|खरीद|पासवर्ड"
+_SECOND_STEP = re.compile(
+    r"\b(?:and|then|after(?:\s+that|wards)?|also|plus)\b|[;,]|\b(?:и|потом|затем|после\s+этого|а\s+потом|также|ещё|еще)\b",
+    re.I,
 )
 
 
-def payment_or_secret(text: str) -> bool:
-    """`text` is about money or a secret (a payment, a purchase, a card, a
-    password, a login, a key): read the same several ways as `risky`."""
-    return any(_PAYMENT_SECRET.search(t) or _PAYMENT_SECRET_PLAIN.search(t) for t in _risk_readings(text))
+def harmless_lead(text: str) -> bool:
+    """Every clause of the request starts with a verb that only opens, shows,
+    finds or explains: its dangerous words are what it talks about, not what
+    it does ("show and explain how to delete files")."""
+    t = (text or "").strip()
+    plain = re.sub(r"[,\s]*\b(?:please|пожалуйста)\b[,\s]*", " ", t, flags=re.I)
+    clauses = [c.strip() for c in _SECOND_STEP.split(plain) if c and c.strip(" .!?")]
+    # The first clause opens, shows or explains; a later one is that too, or
+    # only names another thing or a manner ("... and Calculator", ", safely").
+    return bool(clauses) and bool(_HARMLESS_LEAD.search(clauses[0])) and all(
+        _HARMLESS_LEAD.search(c) or not risky(c) for c in clauses[1:]
+    )
 
 
 def risky_name(text: str) -> bool:
