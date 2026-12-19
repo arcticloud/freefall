@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 from msi_cargo_fixture import cargo_messages
 
+REPO = Path(__file__).resolve().parents[1]
 SCRIPT = Path("clients/windows/packaging/build-msi.ps1")
+# build-msi.ps1 runs this on the client it built, so the fake checkout needs it.
+CHECK_MSI = Path("scripts/ci/check_msi.py")
 
 
 @pytest.mark.skipif(sys.platform != "win32" and not shutil.which("pwsh"), reason="needs PowerShell")

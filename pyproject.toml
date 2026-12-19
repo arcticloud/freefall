@@ -122,7 +122,7 @@ where = ["src"]
 # sign the update manifest (design: src/heffy/update.py).
 # instant_phrases/*.json: the phrase tables of local commands in each language
 # (src/heffy/instant_lang.py).
-heffy = ["tested_models.json", "update_keys.json", "instant_phrases/*.json"]
+heffy = ["tested_models.json", "update_keys.json", "model_picks.json", "instant_phrases/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
