@@ -869,15 +869,15 @@ impl Controller {
         // Background default and would open its first session in a mode
         // nobody picked (the stale Dry-run with a Background/Private
         // notice). Decide Drive before the first session starts, from the
-        // protected fields only: setup genuinely unfinished (no disclosure
-        // in the protected copy, no start mode chosen, no app, no consent).
-        // A profile that finished setup and any mode the person chose are
-        // left alone. Drive still waits for setup's one OK
-        // (`drive_consent`).
+        // sealed copy only: setup genuinely unfinished (no disclosure in
+        // the protected copy, no app, no consent). The unsealed
+        // `start_mode_chosen` flag in the settings file is never read, so
+        // editing that file cannot change the protected mode. A profile
+        // that finished setup and any mode the person chose are left
+        // alone. Drive still waits for setup's one OK (`drive_consent`).
         if settings_ask.is_none()
             && protected_copy_read
             && !settings.disclosure_accepted
-            && !settings.start_mode_chosen
             && settings.mode == "background"
             && private_app(&settings).is_none()
             && !settings.drive_consent

@@ -5672,13 +5672,8 @@ fn setup_opens_directly_in_drive_without_a_stale_background_notice() {
     h.brain_ready();
     let s = h.ctl.settings().clone();
     assert!(s.mode == "drive" && s.drive_consent && s.start_mode_chosen, "its earlier setup is the OK: {s:?}");
-    let drivers = h.rec.borrow().drivers.len();
-    assert_eq!(
-        h.rec.borrow().drivers.last().unwrap().plan_mode,
-        "drive",
-        "the first session opens directly in Drive, no dry-run in between"
-    );
-    assert_eq!(drivers, h.rec.borrow().drivers.len(), "one session, no transient");
+    let modes: Vec<String> = h.rec.borrow().drivers.iter().map(|d| d.plan_mode.clone()).collect();
+    assert_eq!(modes, vec!["drive"], "the very first session opens directly in Drive, no dry-run before it");
     assert!(
         !h.ctl
             .view()
@@ -5746,12 +5741,14 @@ fn a_drive_consent_change_reconnects_even_when_the_mode_stayed() {
     };
     // Setup's "Do it".
     let mut h = Harness::connected(migrated.clone());
-    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "dry-run", "nothing acts before the OK");
+    let modes: Vec<String> = h.rec.borrow().drivers.iter().map(|d| d.plan_mode.clone()).collect();
+    assert_eq!(modes, vec!["dry-run"], "nothing acts before the OK");
     assert!(h.ctl.view().notices.iter().any(|n| n.contains("OK once")), "{:?}", h.ctl.view().notices);
     h.act(UiAction::ChooseStartMode { mode: "drive".into() });
     h.brain_ready();
     assert!(h.ctl.settings().drive_consent);
-    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive", "the OK opens Drive");
+    let modes: Vec<String> = h.rec.borrow().drivers.iter().map(|d| d.plan_mode.clone()).collect();
+    assert_eq!(modes, vec!["dry-run", "drive"], "the OK opens Drive, exactly one new session");
     assert!(h.ctl.view().notices.is_empty(), "the OK notice is gone: {:?}", h.ctl.view().notices);
 
     // "Do it for real" on the Dry-run result the panel shows.
@@ -5761,7 +5758,8 @@ fn a_drive_consent_change_reconnects_even_when_the_mode_stayed() {
     h.act(real_click("s1/1"));
     h.brain_ready();
     assert!(h.ctl.settings().drive_consent, "the click is the OK");
-    assert_eq!(h.rec.borrow().drivers.last().unwrap().plan_mode, "drive", "not the old Dry-run session");
+    let modes: Vec<String> = h.rec.borrow().drivers.iter().map(|d| d.plan_mode.clone()).collect();
+    assert_eq!(modes, vec!["dry-run", "drive"], "the click opens Drive, not the old Dry-run session");
 }
 
 /// Switching Drive -> Show me -> Drive, and leaving Background without an
@@ -5911,4 +5909,98 @@ Switch to Dry-run, or pick a real model for Background or Drive.";
         "an ordinary error stays: {:?}",
         h.ctl.view().notices
     );
+}
+
+/// The start-up mode migration decides from the sealed copy alone: the
+/// unsealed `start_mode_chosen` flag in settings.json is never consulted, so
+/// editing that file cannot stop the migration or make it overwrite a sealed
+/// choice. The sealed copy written back carries the sealed decision.
+#[test]
+fn the_start_mode_migration_decides_from_the_sealed_copy_only() {
+    let sealed_mode = |h: &Harness| -> crate::seal::Safety {
+        match h.rec.borrow().safety.clone() {
+            crate::seal::Stored::Found(json) => serde_json::from_str(&json).unwrap(),
+            other => panic!("no sealed copy written: {other:?}"),
+        }
+    };
+
+    // The seal says setup never finished (the old Background default, no
+    // app, no consent, no disclosure). The file claims the start mode was
+    // chosen: the claim is unsealed and must not stop the move to Drive.
+    let sealed = Settings { mode: "background".into(), ..Settings::default() };
+    let file = Settings { start_mode_chosen: true, ..sealed.clone() };
+    let dir = crate::settings::temp_dir("controller-sealed-flag-true");
+    crate::settings::save_to(&dir, &file).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&sealed).to_json());
+    let h = harness_at(dir, rec);
+    assert_eq!(h.ctl.settings().mode, "drive", "the seal decides, not the file flag: {:?}", h.ctl.settings());
+    let stored = sealed_mode(&h);
+    assert_eq!(
+        (stored.mode.as_str(), stored.drive_consent, stored.disclosure_accepted),
+        ("drive", false, false),
+        "the protected mode moved; the OK still comes from setup"
+    );
+
+    // The seal says setup finished and kept Background: the file flag is
+    // tampered to false (and the file's own mode and disclosure rewritten):
+    // the sealed mode stays Background.
+    let sealed = Settings {
+        mode: "background".into(),
+        disclosure_accepted: true,
+        onboarded: true,
+        acting_default: true,
+        start_mode_chosen: true,
+        ..Settings::default()
+    };
+    let file = Settings {
+        start_mode_chosen: false,
+        mode: "dry-run".into(),
+        disclosure_accepted: false,
+        ..sealed.clone()
+    };
+    let dir = crate::settings::temp_dir("controller-sealed-flag-false");
+    crate::settings::save_to(&dir, &file).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&sealed).to_json());
+    let h = harness_at(dir, rec);
+    assert_eq!(h.ctl.settings().mode, "background", "a sealed Background stays: {:?}", h.ctl.settings());
+    assert_eq!(sealed_mode(&h).mode, "background", "the protected mode is intact");
+
+    // The seal says Dry run (Show me): a file edited to Background with the
+    // flag false does not move it either.
+    let sealed = Settings { mode: "dry-run".into(), ..Settings::default() };
+    let file = Settings {
+        mode: "background".into(),
+        start_mode_chosen: false,
+        disclosure_accepted: true,
+        ..sealed.clone()
+    };
+    let dir = crate::settings::temp_dir("controller-sealed-flag-dry-run");
+    crate::settings::save_to(&dir, &file).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&sealed).to_json());
+    let h = harness_at(dir, rec);
+    assert_eq!(h.ctl.settings().mode, "dry-run", "the sealed Dry run is intact: {:?}", h.ctl.settings());
+    assert_eq!(sealed_mode(&h).mode, "dry-run");
+}
+
+/// A profile the person already authorised for Drive (setup's OK saved: Drive
+/// with its consent) opens its very first session after start directly in
+/// Drive: none runs before it and none is replaced.
+#[test]
+fn an_authorized_drive_choice_opens_its_first_session_directly_in_drive() {
+    let authorized = Settings {
+        mode: "drive".into(),
+        drive_consent: true,
+        start_mode_chosen: true,
+        ..accepted()
+    };
+    let mut h = harness_with(authorized);
+    assert!(h.rec.borrow().drivers.is_empty(), "no session before start");
+    h.ctl.start();
+    h.brain_ready();
+    let modes: Vec<String> = h.rec.borrow().drivers.iter().map(|d| d.plan_mode.clone()).collect();
+    assert_eq!(modes, vec!["drive"], "the very first session is Drive, with no Dry-run before it");
+    assert!(h.ctl.view().notices.is_empty(), "no notice in Drive: {:?}", h.ctl.view().notices);
 }
