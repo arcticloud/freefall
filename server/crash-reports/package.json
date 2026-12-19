@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "test": "node --experimental-strip-types --experimental-sqlite --test test/*.test.ts",
     "deploy": "npx wrangler@4 deploy"
   },
   "engines": {

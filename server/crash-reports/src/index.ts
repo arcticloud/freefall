@@ -2,11 +2,11 @@
 
 export interface D1Result {
   success?: boolean;
+  meta?: { changes?: number };
 }
 
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
-  first<T = unknown>(): Promise<T | null>;
   run(): Promise<D1Result>;
 }
 
@@ -141,20 +141,12 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
   if (!isCrashReport(parsed)) {
     return reply(400, { error: "invalid_report" });
   }
-  const report = parsed;
+  const report: CrashReport = { ...parsed, report_id: parsed.report_id.toLowerCase() };
 
-  const existing = await env.DB.prepare(
-    "SELECT 1 AS found FROM crash WHERE report_id = ? LIMIT 1",
-  )
-    .bind(report.report_id)
-    .first();
-  if (existing) {
-    return reply(429, { error: "rate_limited" });
-  }
-
+  let result: D1Result;
   try {
-    await env.DB.prepare(
-      "INSERT INTO crash (report_id, app_version, os_build, arch, error_code, stack) VALUES (?, ?, ?, ?, ?, ?)",
+    result = await env.DB.prepare(
+      "INSERT INTO crash (report_id, app_version, os_build, arch, error_code, stack) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(report_id) DO NOTHING",
     )
       .bind(
         report.report_id,
@@ -166,15 +158,13 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
       )
       .run();
   } catch {
-    const duplicate = await env.DB.prepare(
-      "SELECT 1 AS found FROM crash WHERE report_id = ? LIMIT 1",
-    )
-      .bind(report.report_id)
-      .first();
-    if (duplicate) {
-      return reply(429, { error: "rate_limited" });
-    }
     return reply(500, { error: "storage_error" });
+  }
+  if (result.success === false) {
+    return reply(500, { error: "storage_error" });
+  }
+  if (result.meta?.changes === 0) {
+    return reply(429, { error: "rate_limited" });
   }
 
   return reply(202, { status: "accepted" });

@@ -2,18 +2,28 @@
 
 This folder holds the Cloudflare Worker that receives anonymous crash reports from Heffy. Reports are sent only after the user turns crash reports on in the app. The worker accepts one endpoint, stores each report in Cloudflare D1, and deletes rows older than 90 days.
 
+## Endpoint and CRASH_HOST
+
+Canonical endpoint: `https://REPLACE_WITH_WORKER_HOSTNAME/v1/crash`
+
+The client task takes `CRASH_HOST` from this README:
+
+`CRASH_HOST=REPLACE_WITH_WORKER_HOSTNAME`
+
+`CRASH_HOST` is the hostname only, with no scheme and no path. After `npx wrangler@4 deploy` prints the deployed hostname, or after a custom domain is attached, the deployer must replace `REPLACE_WITH_WORKER_HOSTNAME` in both lines above with the final hostname and record the final `CRASH_HOST` value in the integration deployment notes for the L8 client task.
+
 ## What the endpoint accepts
 
-`POST /v1/crash` with `Content-Type: application/json` and a body no larger than 64 KB. The JSON object must have exactly these six string fields:
+`POST /v1/crash` on the canonical HTTPS endpoint with `Content-Type: application/json` and a body no larger than 64 KB. The JSON object must have exactly these six string fields:
 
 - `app_version`: the Heffy version.
 - `os_build`: the Windows build string.
 - `arch`: the processor architecture.
 - `error_code`: a short code for the failure.
 - `stack`: the error stack, already redacted by the app.
-- `report_id`: a random UUID made by the app.
+- `report_id`: a random UUID made by the app. The worker stores the UUID in lowercase so the same ID in either letter case counts as one report.
 
-The worker rejects unknown fields, extra or missing fields, a wrong content type, an invalid UUID, and a body larger than 64 KB. It returns `202` when the report is stored. It returns `429` when the same `report_id` was already stored, which rate-limits repeats per report. The worker never stores the client IP address.
+The worker rejects unknown fields, extra or missing fields, a wrong content type, an invalid UUID, and a body larger than 64 KB. It returns `202` when the report is stored. It returns `429` when the same `report_id` was already stored, which rate-limits repeats per report. The insert is a single `INSERT ... ON CONFLICT(report_id) DO NOTHING`, so concurrent duplicates store one row and the loser gets `429`. The worker never stores the client IP address.
 
 ## Files
 
@@ -24,7 +34,7 @@ The worker rejects unknown fields, extra or missing fields, a wrong content type
 
 ## Run the tests
 
-Node 22.6 or newer is needed. The test command passes the explicit type-stripping flag so it also works on Node 22.6. There are no npm packages to install for the unit tests.
+Node 22.6 or newer is needed. The test command passes the explicit type-stripping and SQLite flags so it also works on Node 22.6. There are no npm packages to install for the unit tests.
 
 ```bash
 cd server/crash-reports
