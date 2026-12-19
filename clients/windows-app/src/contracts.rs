@@ -1208,6 +1208,9 @@ pub struct UpdateView {
     /// Restart only, never again by itself at quit.
     #[serde(default)]
     pub declined: bool,
+    /// The single next action: `retry`, `check_again` or `open_releases`.
+    #[serde(default)]
+    pub action: String,
     /// The waiter refused the last update (`old_version_blocks_upgrade` or
     /// `uac_declined`); empty otherwise. The panel and Settings show its
     /// sentence and one action until the person dismisses it.
