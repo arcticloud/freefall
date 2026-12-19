@@ -280,19 +280,98 @@ def test_webview2_versions_accept_preview_channels_and_stale_ones_stay_rejected(
         assert not pc._valid_webview2_version(bad), bad
 
 
-def test_a_stale_registry_entry_without_runtime_files_is_not_installed(tmp_path):
-    roots = [tmp_path / "WebView" / "Application"]
-    # A real numeric pv whose files are gone is a stale leftover, never an
-    # installed runtime; a preview-channel pv with its files present is real.
-    assert pc._webview2_installed(lambda: ["131.0.2903.112"], runtime_exists=lambda v: pc._webview2_runtime_exists(v, roots)) is False
-    folder = roots[0] / "131.0.2903.112"
-    folder.mkdir(parents=True)
-    assert pc._webview2_runtime_exists("131.0.2903.112", roots)
-    assert pc._webview2_runtime_exists("131.0.2903.112-beta", roots), "a preview-channel pv is registered under its numeric version"
-    assert pc._webview2_installed(lambda: ["junk", "0.0.0.0", "120.0"], runtime_exists=lambda _v: True) is False
-    assert pc._webview2_installed(lambda: ["junk", "131.0.2903.112-beta"], runtime_exists=lambda _v: True)
-    assert pc._webview2_installed(lambda: ["131.0.2903.112"], runtime_exists=lambda _v: True)
-    assert pc._webview2_installed(lambda: [], runtime_exists=lambda _v: True) is False
+WEBVIEW2_RUNTIME_GUID = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+WEBVIEW2_PREVIEW_GUIDS = {
+    "beta": "{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",
+    "dev": "{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",
+    "canary": "{65C35B14-6C1D-4122-AC46-7148CC9D6497}",
+}
+WEBVIEW2_PLACE_LIST = [
+    (hive, rf"{root}\Microsoft\EdgeUpdate\Clients\{guid}")
+    for guid in [WEBVIEW2_RUNTIME_GUID, *WEBVIEW2_PREVIEW_GUIDS.values()]
+    for hive, root in (
+        ("HKLM", r"SOFTWARE\WOW6432Node"),
+        ("HKLM", r"SOFTWARE"),
+        ("HKCU", r"Software"),
+    )
+]
+WEBVIEW2_PLACE_SET = set(WEBVIEW2_PLACE_LIST)
+
+
+def _webview2_places(guid):
+    return [place for place in WEBVIEW2_PLACE_LIST if place[1].endswith(guid)]
+
+
+def _fake_registry(entries):
+    """A fake `pv` registry reader over {(hive, path): value}; it only
+    answers for the documented EdgeUpdate Clients keys and the `pv` value."""
+
+    def read(hive, path, name):
+        assert name == "pv"
+        assert (hive, path) in WEBVIEW2_PLACE_SET, (hive, path)
+        return entries.get((hive, path))
+
+    return read
+
+
+def _webview2_installed_from(entries):
+    return pc._webview2_installed(lambda: pc._read_webview2_registry(_fake_registry(entries)))
+
+
+def test_webview2_registry_places_are_the_documented_ones():
+    assert len(pc.WEBVIEW2_PLACES) == 12
+    assert [(str(h), str(p)) for h, p in pc.WEBVIEW2_PLACES] == WEBVIEW2_PLACE_LIST
+    assert pc.WEBVIEW2_CHANNELS == ("beta", "dev", "canary")
+
+
+def test_webview2_registry_check_accepts_stable_and_channel_guids_in_every_hive():
+    for hive, path in _webview2_places(WEBVIEW2_RUNTIME_GUID):
+        assert _webview2_installed_from({(hive, path): "131.0.2903.112"}), (hive, path)
+    for channel, guid in WEBVIEW2_PREVIEW_GUIDS.items():
+        for value in ("132.0.3000.1", f"132.0.3000.1-{channel}"):
+            for hive, path in _webview2_places(guid):
+                assert _webview2_installed_from({(hive, path): value}), (channel, hive, value)
+
+
+def test_webview2_registry_check_accepts_per_user_and_preview_only_installs():
+    # Stable runtime installed per-user under HKCU only.
+    hkcu = [place for place in _webview2_places(WEBVIEW2_RUNTIME_GUID) if place[0] == "HKCU"][0]
+    assert _webview2_installed_from({hkcu: "131.0.2903.112"})
+    # Preview-only PC: no stable entry, only Beta, Dev or Canary.
+    for channel, guid in WEBVIEW2_PREVIEW_GUIDS.items():
+        for hive, path in _webview2_places(guid):
+            assert _webview2_installed_from({(hive, path): "132.0.3000.1"}), (channel, hive)
+    # Same channel policy as the app: the Rust loader accepts these channels.
+    rust = _rust_source()
+    match = re.search(r"WEBVIEW2_CHANNELS:\s*\[&str;\s*\d+\]\s*=\s*\[([^\]]*)\]", rust)
+    assert match, "WEBVIEW2_CHANNELS not found in preflight.rs"
+    assert tuple(re.findall(r'"([a-z]+)"', match.group(1))) == pc.WEBVIEW2_CHANNELS
+
+
+def test_webview2_registry_check_has_no_program_files_path_check_and_empty_never_passes(monkeypatch, tmp_path):
+    empty = tmp_path / "Microsoft" / "EdgeWebView" / "Application" / "131.0.2903.112"
+    empty.mkdir(parents=True)
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    monkeypatch.setenv("ProgramFiles(x86)", str(tmp_path))
+    # No registry value: an empty version directory (or any directory) never passes.
+    assert not _webview2_installed_from({})
+    assert not pc._webview2_installed(lambda: [])
+    assert not pc._webview2_installed(lambda: [""])
+    # The documented registry value passes even with no runtime files in Program Files.
+    hive, path = _webview2_places(WEBVIEW2_RUNTIME_GUID)[0]
+    assert _webview2_installed_from({(hive, path): "131.0.2903.112"})
+
+
+def test_webview2_registry_check_rejects_zero_empty_junk_and_missing():
+    for bad in ("0.0.0.0", "0.0.0.0-beta", "", "   ", "junk", "120.0", "120.0.2210.91-nightly", None):
+        for hive, path in _webview2_places(WEBVIEW2_RUNTIME_GUID):
+            entries = {} if bad is None else {(hive, path): bad}
+            assert not _webview2_installed_from(entries), (hive, bad)
+        for guid in WEBVIEW2_PREVIEW_GUIDS.values():
+            hive, path = _webview2_places(guid)[0]
+            entries = {} if bad is None else {(hive, path): bad}
+            assert not _webview2_installed_from(entries), (guid, bad)
+    assert not _webview2_installed_from({})
 
 
 def test_preflight_check_ready_blocked_and_not_applicable():

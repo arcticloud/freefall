@@ -28,15 +28,31 @@ from pathlib import Path
 MIN_WINDOWS_BUILD = 15_063  # Windows 11 is build 22000+
 MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024
 SETTINGS_FILE = "settings.json"
-WEBVIEW2_CLIENT = r"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 # The channels Microsoft's loader reports besides the stable Evergreen
 # runtime; a PC whose only runtime is a preview channel is one the shell
 # runs on. Same list as `preflight::WEBVIEW2_CHANNELS`.
 WEBVIEW2_CHANNELS = ("beta", "dev", "canary")
+# Microsoft's documented EdgeUpdate Clients GUIDs: the stable WebView2
+# Runtime and the Beta, Dev and Canary preview-channel runtimes.
+WEBVIEW2_CLIENT = r"{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+WEBVIEW2_CHANNEL_CLIENTS = {
+    "beta": r"{2CD8A007-E189-409D-A2C8-9AF4EF3C72AA}",
+    "dev": r"{0D50BFEC-CD6A-4F9A-964C-C7416E3ACB10}",
+    "canary": r"{65C35B14-6C1D-4122-AC46-7148CC9D6497}",
+}
+WEBVIEW2_CLIENTS = (WEBVIEW2_CLIENT, *WEBVIEW2_CHANNEL_CLIENTS.values())
+# Microsoft's documented check ("Detect if a WebView2 Runtime is already
+# installed"): the `pv` value under EdgeUpdate\Clients for the stable and
+# preview-channel GUIDs, in both machine hives and the per-user hive. No
+# Program Files path is consulted: the registry entry is the contract.
 WEBVIEW2_PLACES = [
-    ("HKLM", rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
-    ("HKLM", rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
-    ("HKCU", rf"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}"),
+    (hive, rf"{root}\Microsoft\EdgeUpdate\Clients\{guid}")
+    for guid in WEBVIEW2_CLIENTS
+    for hive, root in (
+        ("HKLM", r"SOFTWARE\WOW6432Node"),
+        ("HKLM", r"SOFTWARE"),
+        ("HKCU", r"Software"),
+    )
 ]
 
 # Ordered exactly like `Code::name()` and `message()` in preflight.rs.
@@ -222,52 +238,44 @@ def _valid_webview2_version(value: object) -> bool:
     return int(parts[0]) > 0
 
 
-def _read_webview2_registry() -> list[object]:
+def _windows_registry_value(hive: str, path: str, name: str) -> object | None:
     try:
         import winreg
     except ImportError:
-        return []
+        return None
     roots = {"HKLM": winreg.HKEY_LOCAL_MACHINE, "HKCU": winreg.HKEY_CURRENT_USER}
+    try:
+        with winreg.OpenKey(roots[hive], path) as key:
+            value, _kind = winreg.QueryValueEx(key, name)
+        return value
+    except OSError:
+        return None
+
+
+def _read_webview2_registry(query=None) -> list[object]:
+    """The `pv` value of every documented EdgeUpdate Clients key: the stable
+    runtime GUID and the Beta, Dev and Canary preview-channel GUIDs, in
+    HKLM\\SOFTWARE\\WOW6432Node, HKLM\\SOFTWARE and HKCU\\Software. Missing
+    keys and values are skipped; a key with no `pv` contributes nothing."""
+    read = _windows_registry_value if query is None else query
     values: list[object] = []
     for hive, path in WEBVIEW2_PLACES:
         try:
-            with winreg.OpenKey(roots[hive], path) as key:
-                value, _kind = winreg.QueryValueEx(key, "pv")
-            values.append(value)
+            value = read(hive, path, "pv")
         except OSError:
             continue
+        if value is not None:
+            values.append(value)
     return values
 
 
-def _webview2_runtime_folders() -> list[Path]:
-    """The documented Evergreen install roots: EdgeUpdate writes a `pv`
-    registry entry for the runtime, and its files live under
-    `Microsoft\\EdgeWebView\\Application\\<version>`."""
-    roots = []
-    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
-        base = os.environ.get(env_name, "")
-        if base:
-            roots.append(Path(base) / "Microsoft" / "EdgeWebView" / "Application")
-    return roots
-
-
-def _webview2_runtime_exists(version: str, roots: list[Path] | None = None) -> bool:
-    """The loader refuses a registry entry whose runtime files are gone, so
-    the doctor must too: a stale numeric `pv` alone is not an installed
-    runtime."""
-    # A preview-channel pv is registered under its numeric version.
-    numeric = version.split("-", 1)[0]
-    for root in roots if roots is not None else _webview2_runtime_folders():
-        if _exists(root / numeric):
-            return True
-    return False
-
-
-def _webview2_installed(read=_read_webview2_registry, runtime_exists=None) -> bool:
-    check = runtime_exists or _webview2_runtime_exists
-    return any(
-        _valid_webview2_version(value) and check(value.strip()) for value in read() if isinstance(value, str)
-    )
+def _webview2_installed(read=None) -> bool:
+    """True when any documented `pv` value names a real runtime: non-empty
+    and not `0.0.0.0`, on the stable runtime GUID or a preview-channel GUID,
+    per-machine or per-user (Microsoft's documented registry check). No
+    Program Files path is required."""
+    values = _read_webview2_registry() if read is None else read()
+    return any(isinstance(value, str) and _valid_webview2_version(value) for value in values)
 
 
 def _win_dir_writable(path: Path, right: int | None = None) -> bool:
