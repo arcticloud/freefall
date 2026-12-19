@@ -347,5 +347,6 @@ def build_discoverability() -> None:
     print(f"sitemap.xml lists {len(urls)} page(s) and robots.txt allows search engines")
 
 
-build_discoverability()
+if __name__ == "__main__":
+    build_discoverability()
 # 026-C17 end
