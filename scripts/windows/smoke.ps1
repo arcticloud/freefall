@@ -6,7 +6,7 @@
   With -MsiPath or -Download -ReleaseTag, verifies the MSI hash, installs
   Heffy when needed and exits so onboarding can run before the check.
   Otherwise checks the installed version in Apps and features, requires the
-  offline Demo model and (unless -AllowNetwork) an offline network, restarts
+  offline Demo model and an offline network for the prepared test stand, restarts
   Heffy to define a fresh run boundary, runs heffy-cli doctor until it exits
   0, and checks only log lines written after the fresh run started. With
   -Uninstall it then removes Heffy and checks that no install files,
@@ -34,10 +34,6 @@
 .PARAMETER ExpectedSha256
   Expected SHA-256 for -MsiPath when no matching SHA256SUMS sits next to it.
 
-.PARAMETER AllowNetwork
-  Skip the offline check for the smoke run. The offline model check still
-  requires the Demo provider so doctor does not ask a remote provider.
-
 .PARAMETER Uninstall
   Uninstall Heffy after the checks and confirm the install is gone.
 
@@ -50,7 +46,6 @@ param(
   [string] $ReleaseTag = "",
   [string] $MsiPath = "",
   [string] $ExpectedSha256 = "",
-  [switch] $AllowNetwork,
   [switch] $Uninstall,
   [string] $ExpectedVersion = ""
 )
@@ -92,7 +87,43 @@ function Get-InstalledProcesses([string] $InstallDir) {
       })
 }
 
-# Read only the log lines after the byte offsets recorded before starting the fresh app.
+# Hash bytes with SHA-256.
+function Get-BytesHash([byte[]] $Bytes) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace("-", "")
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+# Hash the first Length bytes when the file is at least that long.
+function Get-PrefixHash([byte[]] $Bytes, [int64] $Length) {
+  if ($Length -lt 0 -or $Bytes.Length -lt $Length) { return "" }
+  $n = [int] $Length
+  if ($n -eq $Bytes.Length) { return Get-BytesHash $Bytes }
+  $prefix = [byte[]]::new($n)
+  [Array]::Copy($Bytes, 0, $prefix, 0, $n)
+  return Get-BytesHash $prefix
+}
+
+# Record each log file's exact length and content hash before the fresh run.
+function Get-LogSnapshot {
+  param([string] $LogDir)
+  $snapshot = @{}
+  if (Test-Path -LiteralPath $LogDir) {
+    foreach ($file in @(Get-ChildItem -LiteralPath $LogDir -Filter "*.log" -File)) {
+      $bytes = [IO.File]::ReadAllBytes($file.FullName)
+      $snapshot[$file.FullName] = [pscustomobject]@{
+        Length = [int64] $bytes.Length
+        Hash = Get-BytesHash $bytes
+      }
+    }
+  }
+  return $snapshot
+}
+
+# Read only the log lines after the boundary, including app.log -> app.1.log rotation.
 function Read-LogRunSlice {
   param(
     [string] $LogDir,
@@ -102,9 +133,49 @@ function Read-LogRunSlice {
   $lineCount = 0
   foreach ($file in @(Get-ChildItem -LiteralPath $LogDir -Filter "*.log" -File)) {
     $bytes = [IO.File]::ReadAllBytes($file.FullName)
+    $fileHash = Get-BytesHash $bytes
+    $entry = $null
+    if ($Snapshot.ContainsKey($file.FullName)) { $entry = $Snapshot[$file.FullName] }
     $start = [int64] 0
-    if ($Snapshot.ContainsKey($file.FullName)) { $start = [int64] $Snapshot[$file.FullName] }
-    if ($bytes.Length -lt $start) { $start = 0 }
+    if ($file.Name -match '^(.+)\.1\.log$') {
+      $primaryPath = Join-Path $file.DirectoryName ($Matches[1] + ".log")
+      $primaryEntry = $null
+      if ($Snapshot.ContainsKey($primaryPath)) { $primaryEntry = $Snapshot[$primaryPath] }
+      $matched = $false
+      # An unchanged old backup is not a new run log.
+      if ($null -ne $entry) {
+        $oldLength = [int64] $entry.Length
+        if ($bytes.Length -eq $oldLength -and $fileHash -eq $entry.Hash) {
+          $start = $oldLength
+          $matched = $true
+        }
+      }
+      # Rotation moved the old primary log here; only bytes past its old length are new.
+      if (-not $matched -and $null -ne $primaryEntry) {
+        $oldPrimaryLength = [int64] $primaryEntry.Length
+        if ($bytes.Length -ge $oldPrimaryLength -and
+            (Get-PrefixHash $bytes $oldPrimaryLength) -eq $primaryEntry.Hash) {
+          $start = $oldPrimaryLength
+          $matched = $true
+        }
+      }
+      # Fall back to an append to the old backup file, if any.
+      if (-not $matched -and $null -ne $entry) {
+        $oldLength = [int64] $entry.Length
+        if ($bytes.Length -ge $oldLength -and
+            (Get-PrefixHash $bytes $oldLength) -eq $entry.Hash) {
+          $start = $oldLength
+          $matched = $true
+        }
+      }
+      if (-not $matched) { $start = [int64] 0 }
+    } elseif ($null -ne $entry) {
+      $oldLength = [int64] $entry.Length
+      if ($bytes.Length -ge $oldLength -and
+          (Get-PrefixHash $bytes $oldLength) -eq $entry.Hash) {
+        $start = $oldLength
+      }
+    }
     if ($bytes.Length -eq $start) { continue }
     $text = [Text.Encoding]::UTF8.GetString($bytes, [int] $start, [int] ($bytes.Length - $start))
     foreach ($line in ($text -split "`r?`n")) {
@@ -145,9 +216,9 @@ if ($DryRun) {
   Write-Host "Heffy Windows smoke test (dry run)"
   foreach ($step in @(
       "with -Download -ReleaseTag or -MsiPath, verify the MSI hash, install Heffy when absent and exit for onboarding",
-      "require the Demo provider (fake:*) and, unless -AllowNetwork, an offline network",
+      "require the Demo provider (fake:*) and an offline network on the prepared test stand",
       "find the single Heffy entry and installed version in Apps and features",
-      "stop any running installed Heffy and record log byte offsets before the tested run",
+      "stop any running installed Heffy and record log lengths and hashes before the tested run",
       "start a fresh heffy.exe from the install folder and confirm the process is running",
       "run heffy-cli doctor and require exit code 0",
       "require at least one new log line and no ERROR lines after the run boundary",
@@ -250,13 +321,11 @@ function Invoke-Smoke {
   }
 
   # Offline check and Demo provider: doctor's model check for fake:* needs no provider request.
-  if (-not $AllowNetwork) {
-    $networkUp = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
-    if ($networkUp) {
-      Fail "the network is up. Finish all downloads, disconnect the network adapter, then run again (or pass -AllowNetwork)"
-    }
-    Write-Host "Network is offline for this run"
+  $networkUp = [System.Net.NetworkInformation.NetworkInterface]::GetIsNetworkAvailable()
+  if ($networkUp) {
+    Fail "the network is up. Finish all downloads, disconnect the network adapter, then run again on the prepared offline test stand"
   }
+  Write-Host "Network is offline for this run"
   if (-not (Test-Path -LiteralPath $SettingsPath)) {
     Fail "settings not found: $SettingsPath. Open Heffy, finish onboarding with the Demo model, then run again"
   }
@@ -290,16 +359,11 @@ function Invoke-Smoke {
   if ($machinePath -notcontains $BinDir) { Fail "machine PATH is missing $BinDir" }
   Write-Host "Machine PATH has $BinDir"
 
-  # Tested run boundary: stop any old process first, then record log sizes, then start fresh.
+  # Tested run boundary: stop any old process first, then record log hashes and lengths, then start fresh.
   Write-Host "Stopping any running installed Heffy before the tested run"
   Stop-InstalledHeffy $InstallDir
-  $logSnapshot = @{}
-  if (Test-Path -LiteralPath $LogDir) {
-    foreach ($file in @(Get-ChildItem -LiteralPath $LogDir -Filter "*.log" -File)) {
-      $logSnapshot[$file.FullName] = [int64] $file.Length
-    }
-  }
-  Write-Host "Run boundary: log offsets recorded for $($logSnapshot.Count) file(s) before a fresh heffy.exe start"
+  $logSnapshot = Get-LogSnapshot -LogDir $LogDir
+  Write-Host "Run boundary: log lengths and hashes recorded for $($logSnapshot.Count) file(s) before a fresh heffy.exe start"
 
   Write-Host "Starting fresh $HeffyExe"
   [void] (Start-Process -FilePath $HeffyExe)

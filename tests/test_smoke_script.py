@@ -71,8 +71,10 @@ def test_the_doc_covers_the_stand_steps_and_the_smoke_path():
         "Reset the VM",
         "SmartScreen",
         "verified artifact",
+        "do not derive `-ExpectedSha256` from the MSI copy on the VM",
     ):
         assert want in text, want
+    assert "-AllowNetwork" not in text
     # Text for people stays plain: no em dash or marketing filler.
     assert "\u2014" not in text
     for word in ("seamless", "powerful", "revolutionary", "leverage"):
@@ -100,8 +102,11 @@ def test_the_smoke_script_has_the_safety_and_check_contract():
     assert "[string] $ExpectedSha256" in text
     assert "exit 0" in text
     assert "GetIsNetworkAvailable" in text
+    assert "-AllowNetwork" not in text
+    assert "$AllowNetwork" not in text
     assert 'provider.StartsWith("fake:")' in text
     assert "Stop-InstalledHeffy" in text
+    assert "Get-LogSnapshot" in text
     assert "Read-LogRunSlice" in text
     assert "no log lines were written after the run boundary" in text
     # Checks for version, process, doctor, logs and uninstall.
@@ -140,28 +145,58 @@ def test_the_smoke_script_dry_run_exits_zero():
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="pwsh is not installed on this runner")
 def test_the_log_run_slice_ignores_old_errors_and_counts_only_new_lines(tmp_path):
     """Representative boundary test: an unchanged old log yields zero lines,
-    a fresh line passes, an appended ERROR is caught, and rotation is handled."""
+    a fresh line passes, an appended ERROR is caught, and startup or in-run
+    rotation keeps all new lines without counting old rotated lines."""
     logs = tmp_path / "logs"
     logs.mkdir()
     app = logs / "app.log"
     old = b"ERROR old line\n"
     app.write_bytes(old)
+    rot = tmp_path / "rotation"
+    rot.mkdir()
+    rot_app = rot / "app.log"
+    old_rot = b"ERROR old rotated " + b"x" * 60 + b"\n"
+    rot_app.write_bytes(old_rot)
+    (rot / "app.1.log").write_bytes(b"ERROR older backup\n" + b"y" * 200 + b"\n")
     ps = (
         f'. "{SCRIPT.as_posix()}"; '
         f'$log = "{app.as_posix()}"; '
         f'$dir = Split-Path -Parent $log; '
-        f'$snap = @{{ $log = {len(old)}L }}; '
+        "$snap = Get-LogSnapshot -LogDir $dir; "
         "$none = Read-LogRunSlice -LogDir $dir -Snapshot $snap; "
         f'[IO.File]::AppendAllText($log, "new clean line`n"); '
         "$clean = Read-LogRunSlice -LogDir $dir -Snapshot $snap; "
         f'[IO.File]::AppendAllText($log, "ERROR new line`n"); '
         "$bad = Read-LogRunSlice -LogDir $dir -Snapshot $snap; "
-        f'[IO.File]::WriteAllText($log, "fresh after rotation`n"); '
-        "$rot = Read-LogRunSlice -LogDir $dir -Snapshot $snap; "
+        f'[IO.File]::WriteAllText($log, "fresh after truncation`n"); '
+        "$trunc = Read-LogRunSlice -LogDir $dir -Snapshot $snap; "
+        f'$rotDir = "{rot.as_posix()}"; '
+        f'$rotLog = "{rot_app.as_posix()}"; '
+        "$rotBackup = Join-Path $rotDir 'app.1.log'; "
+        "$rotSnap = Get-LogSnapshot -LogDir $rotDir; "
+        # Startup rotation: old app.log becomes app.1.log; fresh app.log is longer than old offset.
+        "$oldBytes = [IO.File]::ReadAllBytes($rotLog); "
+        "[IO.File]::WriteAllBytes($rotBackup, $oldBytes); "
+        "$freshLine = 'fresh startup line' + [Environment]::NewLine; "
+        "[IO.File]::WriteAllText($rotLog, $freshLine * 5); "
+        "$startup = Read-LogRunSlice -LogDir $rotDir -Snapshot $rotSnap; "
+        # Rotation during the run: new lines before rotation also count, old lines do not.
+        "$nl = [Environment]::NewLine; "
+        "[IO.File]::WriteAllText($rotLog, 'old line' + $nl); "
+        "[IO.File]::WriteAllText($rotBackup, 'older backup' + $nl); "
+        "$runSnap = Get-LogSnapshot -LogDir $rotDir; "
+        "[IO.File]::AppendAllText($rotLog, 'first new line' + $nl); "
+        "$beforeRot = [IO.File]::ReadAllBytes($rotLog); "
+        "[IO.File]::WriteAllBytes($rotBackup, $beforeRot); "
+        "[IO.File]::WriteAllText($rotLog, ('second new line with enough bytes to pass the old offset' + $nl)); "
+        "$during = Read-LogRunSlice -LogDir $rotDir -Snapshot $runSnap; "
         "[pscustomobject]@{ "
         "no_new = $none.Lines; clean = $clean.Lines; clean_errors = @($clean.Errors).Count; "
         "bad_lines = $bad.Lines; bad_errors = @($bad.Errors).Count; "
-        "rotation = $rot.Lines } | ConvertTo-Json -Compress"
+        "truncation = $trunc.Lines; "
+        "startup_lines = $startup.Lines; startup_errors = @($startup.Errors).Count; "
+        "during_lines = $during.Lines; during_errors = @($during.Errors).Count "
+        "} | ConvertTo-Json -Compress"
     )
     run = subprocess.run(
         [shutil.which("pwsh"), "-NoProfile", "-Command", ps],
@@ -177,5 +212,9 @@ def test_the_log_run_slice_ignores_old_errors_and_counts_only_new_lines(tmp_path
         "clean_errors": 0,
         "bad_lines": 2,
         "bad_errors": 1,
-        "rotation": 1,
+        "truncation": 1,
+        "startup_lines": 5,
+        "startup_errors": 0,
+        "during_lines": 2,
+        "during_errors": 0,
     }, got

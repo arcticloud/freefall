@@ -32,15 +32,17 @@ Run this on a Windows x64 build machine with the tools `clients/windows/packagin
 pwsh -NoProfile -File clients\windows\packaging\build-msi.ps1 -HostPython python
 $msi = "clients\windows\packaging\out\Heffy-0.2.4-x64.msi"
 $msi = (Resolve-Path -LiteralPath $msi).Path
-(Get-FileHash -Algorithm SHA256 -LiteralPath $msi).Hash
+$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msi).Hash
+$hash | Set-Content -LiteralPath "$msi.sha256"
 Copy-Item -LiteralPath $msi -Destination "$env:TEMP\Heffy-0.2.4-x64.msi"
+Copy-Item -LiteralPath "$msi.sha256" -Destination "$env:TEMP\Heffy-0.2.4-x64.sha256"
 ```
 
-Copy the MSI to the test VM and keep the printed hash. The script builds a file and does not publish or upload it.
+Copy the MSI and the recorded `.sha256` file to the test VM. Keep the printed hash as the build side record. The script builds a file and does not publish or upload it. Never recompute the expected hash only from the copy on the destination VM.
 
 ### Use a tagged release CI artifact (when a tag exists)
 
-The `Release` workflow runs on a `v*` tag. Its `msi` job uploads the `release-msi` artifact with `Heffy-windows-x64.msi` (kept 7 days), runs `check-msi.ps1`, and the draft release adds `SHA256SUMS`. Download the artifact from the GitHub Actions run and record its hash. The ordinary `msi` job on pull requests builds and tests the MSI but does not upload an artifact.
+The `Release` workflow runs on a `v*` tag. Its `msi` job uploads the `release-msi` artifact with `Heffy-windows-x64.msi` (kept 7 days), runs `check-msi.ps1`, and the draft release adds `SHA256SUMS`. Download the artifact from the GitHub Actions run and record the `sha256 ...` line printed by `build-msi.ps1` in that run's `Build the MSI` step, or use the published `SHA256SUMS` when it exists. The ordinary `msi` job on pull requests builds and tests the MSI but does not upload an artifact.
 
 ### Use a tagged GitHub release (when one is published)
 
@@ -56,9 +58,11 @@ The smoke script has an install-only mode so a fresh VM can install, finish onbo
 
 ```powershell
 $msi = "$env:TEMP\Heffy-0.2.4-x64.msi"
-$hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $msi).Hash
-pwsh -NoProfile -File scripts\windows\smoke.ps1 -MsiPath $msi -ExpectedSha256 $hash
+$expected = (Get-Content -Raw -LiteralPath "$env:TEMP\Heffy-0.2.4-x64.sha256").Trim()
+pwsh -NoProfile -File scripts\windows\smoke.ps1 -MsiPath $msi -ExpectedSha256 $expected
 ```
+
+Pass the hash recorded on the build or artifact side, or use the published `SHA256SUMS`; do not derive `-ExpectedSha256` from the MSI copy on the VM after transfer, because a changed copy would then pass.
 
 With a published tag, `-Download -ReleaseTag v0.2.4` downloads `Heffy-windows-x64.msi` and `SHA256SUMS` from that tagged release, checks the hash, installs when Heffy is absent, and exits. It does not run doctor or check logs. If Heffy is already installed, it verifies the MSI only.
 
@@ -113,12 +117,12 @@ The script enforces the offline setup and defines the tested run boundary:
 
 - It checks that Apps and features has one Heffy entry with an installed version, that `heffy.exe` and `heffy-cli.exe` exist in the install folder, and that `bin` is on machine PATH.
 - It reads `%APPDATA%\Heffy\settings.json` and requires the provider to start with `fake:`. This is the offline enforcement: with the Demo model, `heffy-cli doctor` reports the model ready without asking the brain to run a remote provider model-list check. If a hosted model is selected, the script fails before doctor. It never reads API keys or Credential Manager.
-- Unless you pass `-AllowNetwork`, it checks that no non-loopback network interface is available. Finish all downloads before disconnecting the network adapter.
-- It stops any running installed Heffy process and its installed brain, waits until they are gone, then records the byte size of every `.log` file in `%LOCALAPPDATA%\Heffy\logs`. That is the run boundary. It then starts a fresh `heffy.exe` from the install folder.
+- It always checks that no non-loopback network interface is available on the prepared offline test stand. There is no bypass switch, so the started app cannot quietly use an automatic update check. Finish all downloads before disconnecting the network adapter.
+- It stops any running installed Heffy process and its installed brain, waits until they are gone, then records the byte length and SHA-256 of every `.log` file in `%LOCALAPPDATA%\Heffy\logs`. That is the run boundary. It then starts a fresh `heffy.exe` from the install folder.
 - It runs `heffy-cli doctor` until it exits 0. On Windows the installed CLI runs the brain's `doctor --json` path against the running app. If doctor fails, the script prints its output and exits with a non zero code.
-- It reads only bytes written after the recorded log offsets, requires at least one new non-empty log line from this fresh run, and fails on any new `ERROR` line. Old lines from an earlier run do not fail the check. The script fails instead of passing if the fresh run wrote no lines at all.
+- It reads only bytes written after the run boundary, requires at least one new non-empty log line from this fresh run, and fails on any new `ERROR` line. Old lines from an earlier run do not fail the check. The script fails instead of passing if the fresh run wrote no lines at all. If startup rotates `app.log` to `app.1.log` or `brain.log` to `brain.1.log`, the check matches the old content by hash and skips it, while still reading all new lines before and after the rotation.
 
-The script itself does not use the network unless you pass `-Download`. With the adapter disconnected, the Demo model selected, and all downloads finished first, the check run makes no network request; loopback traffic between the app and its brain stays local. Passing `-AllowNetwork` skips only the adapter check and loses that no-network guarantee. If `settings.json` has a non-Demo provider, doctor may ask the brain to refresh the remote provider check.
+The script itself does not use the network unless you pass `-Download`. With the adapter disconnected, the Demo model selected, and all downloads finished first, the check run makes no network request; loopback traffic between the app and its brain stays local. Run the real check only on the prepared offline test stand. If `settings.json` has a non-Demo provider, doctor may ask the brain to refresh the remote provider check.
 
 To check that uninstall removes the install and its shortcuts, pass `-Uninstall`:
 
@@ -138,7 +142,7 @@ This runs the normal checks first, then uninstalls Heffy and checks that the ins
 - Brain data and downloaded local models: `%USERPROFILE%\.heffy`.
 - Installer check log: the path you passed to `/l*v`. The smoke script writes its own installer log under `%TEMP%`.
 
-The tested run boundary is explicit: the script stops old installed Heffy processes, records each log file's current byte length, starts a fresh `heffy.exe`, runs doctor, and checks only the appended bytes. A run with no new log bytes fails, so an already-running process cannot make the check pass silently.
+The tested run boundary is explicit: the script stops old installed Heffy processes, records each log file's length and hash, starts a fresh `heffy.exe`, runs doctor, and checks only bytes after that boundary. It handles `app.log` and `brain.log` rotating to `.1.log` when the new process starts or while it runs. A run with no new log bytes fails, so an already-running process cannot make the check pass silently.
 
 ## Test an upgrade if you changed packaging
 
