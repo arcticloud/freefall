@@ -107,6 +107,9 @@ local-stt = [
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
 dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
        "coverage==7.18.0"]
+# Render docs/diagrams/*.html to docs/assets/heffy-*.png (scripts/render_visuals.py).
+# Only docs work needs it, so it is not in the main dependencies.
+visuals = ["playwright==1.66.1"]
 
 [project.scripts]
 heffy = "heffy.cli:main"
