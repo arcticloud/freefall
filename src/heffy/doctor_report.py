@@ -467,3 +467,17 @@ def report(cfg, port: int = 8765, *, ask=None, port_open=None, check=None, plan=
         "checks": checks,
         "fixes": fixes,
     }
+
+
+def preflight_lines(facts=None) -> list[str]:
+    """Plain Compatibility lines for `doctor`, from the shared preflight codes."""
+    from .preflight_codes import doctor_lines
+
+    return doctor_lines(facts)
+
+
+def preflight_fix(facts=None) -> str | None:
+    """The one action for a compatibility blocker, or None on a ready PC."""
+    from .preflight_codes import doctor_fix
+
+    return doctor_fix(facts)

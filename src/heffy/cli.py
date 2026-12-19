@@ -661,6 +661,11 @@ def cmd_doctor(args) -> int:
     perms = _perm_checks()
     for name, status, why in perms:
         print(f"  {name:<17} {status:<14} {why}")
+    from .doctor_report import preflight_lines
+
+    print("\nCompatibility:")
+    for line in preflight_lines():
+        print(f"  {line}")
     try:
         from .capture.displays import cursor_position, list_displays
 
@@ -723,6 +728,10 @@ def cmd_doctor(args) -> int:
     if "signed in with ChatGPT" in plan_line:
         up.add("chatgpt")  # the user's ChatGPT plan is a usable model with no key
     fixes = doctor_fixes(perms, keys, up, cfg, _host_app(), selection)
+    from .doctor_report import preflight_fix
+
+    if preflight_problem := preflight_fix():
+        fixes.append(preflight_problem)
     if failed_pings:
         fixes.append(f"Check the ping results above for {', '.join(failed_pings)}. Verify the model name and access.")
     if point_fix:

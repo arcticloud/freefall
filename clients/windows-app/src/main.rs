@@ -16,6 +16,7 @@ mod hotkeys;
 mod keys;
 mod overlay;
 mod owner;
+mod preflight;
 mod protect;
 mod seal;
 mod settings;
@@ -89,6 +90,7 @@ fn main() {
         ui::fatal(&e);
         std::process::exit(1);
     }
+    preflight::startup_gate(&args);
     let result = match args.first().map(String::as_str) {
         // Developer tools: debug builds only (U3-1).
         Some(a @ ("--overlay-demo" | "--ui-demo" | "--mic-test" | "--companion-sheet")) if !cfg!(debug_assertions) => Err(format!("{a} is in debug builds only")),
