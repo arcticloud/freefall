@@ -947,16 +947,29 @@ pub fn person_text(raw: &str) -> String {
     if let Some(rest) = t.strip_prefix("Heffy has no ").filter(|r| r.contains(" key yet.")) {
         let name = rest.split(" key yet.").next().unwrap_or("").trim();
         if !name.is_empty() && !name.contains('\n') {
-            let article = if ['A', 'E', 'I', 'O', 'U'].contains(&name.chars().next().unwrap_or(' ')) { "an" } else { "a" };
+            let article = if ['A', 'E', 'I', 'O', 'U'].contains(&name.chars().next().unwrap_or(' ')) {
+                "an"
+            } else {
+                "a"
+            };
             return format!("Heffy needs {article} {name} key to use this model.");
         }
     }
     if let Some(rest) = t.strip_prefix("Live could not start: ") {
-        return if ["python-socks", "InvalidProxy", "ImportError", "ConnectError", "ConnectionError", "TimeoutError", "proxy"]
-            .iter()
-            .any(|w| rest.contains(w))
+        return if [
+            "python-socks",
+            "InvalidProxy",
+            "ImportError",
+            "ConnectError",
+            "ConnectionError",
+            "TimeoutError",
+            "proxy",
+        ]
+        .iter()
+        .any(|w| rest.contains(w))
         {
-            "Live could not start because its connection did not work. Check the network or the Live key in Settings.".into()
+            "Live could not start because its connection did not work. Check the network or the Live key in Settings."
+                .into()
         } else if rest.contains("not allowed") {
             "Live is not allowed with this brain's settings.".into()
         } else {

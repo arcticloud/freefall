@@ -220,7 +220,7 @@ def test_silence_ends_the_push_to_talk_without_a_banner():
         async with client() as (ws, s):
             await ws.send(HEADER.pack(2, 0, 1) + b"\x00\x00" * 4000)
             await send(ws, "input.audio.end")
-            with asyncio.timeout(3):
+            async with asyncio.timeout(3):
                 while True:
                     event = json.loads(await ws.recv())
                     if event["type"] == "error":
