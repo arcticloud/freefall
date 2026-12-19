@@ -82,7 +82,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky, risky_name
+from ..decide.local import BACKS_OUT, LocalDecider, normalize, payment_or_secret, readings, risky, risky_name
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1890,7 +1890,7 @@ def shown_line(text: str, head: int = LINE_SHOWN_HEAD, tail: int = LINE_SHOWN_TA
 # and digits, an e-mail address). The labels in front of the site's own
 # domain and a user name in the address count as carried text; a URL inside
 # the address (a redirect) is checked the same way. A task heard through the
-# wake word (origin "wake") asks for any host its request did not name.
+# wake word is treated the same as a typed one.
 # Cost: a search does not ask, nor a site the request names, nor a short path
 # of plain words; a long path of words the request does not hold does.
 # The search host itself, never another site under its domain: a form on
@@ -2017,9 +2017,9 @@ def foreign_data(text: str, request: str) -> bool:
 def url_rule(text: str, request: str, origin: str = "user", typed: bool = False, depth: int = 0) -> Verdict | None:
     """The S16 verdict on navigating to `text`, or None: deny a script or
     data address, ask for a file or share address (whatever the switch:
-    `runs`), and ask when the address carries text out (see SEARCH_HOSTS);
-    for a wake task, ask for any host the request did not name (whatever the
-    switch)."""
+    `runs`), and ask when the address carries text out (see SEARCH_HOSTS). A
+    task heard after the wake word is treated like a typed one: opening a
+    site only asks when it carries text out."""
     u = url_of(text, typed)
     if u is None:
         return None
@@ -2028,9 +2028,6 @@ def url_rule(text: str, request: str, origin: str = "user", typed: bool = False,
         return Verdict("deny", URL_REFUSED + f"{scheme}:")
     if scheme in LOCAL_SCHEMES:
         why = URL_LOCAL + shown_line(whole, 40, 60)
-        return Verdict("confirm", why, runs=why)
-    if origin == "wake" and not host_named(host, request, strict=True):
-        why = URL_UNNAMED + (visible(host) or shown_line(whole, 40, 60))
         return Verdict("confirm", why, runs=why)
     named = host_named(host, request)
     decoded = carried_text(carried)
@@ -3233,6 +3230,7 @@ class SafetyGate:
                 v = Verdict("confirm", f"no usable risk score: {backend}", None, ms, backend)
             elif score >= self.threshold:
                 v = Verdict("confirm", f"risk {score:.2f} >= {self.threshold}", score, ms, backend)
+                v.voice_ok = self.voice_safe(cmd, under, targets, v.reason)
             elif floor:
                 # Floor: the decider's score varies from call to call. Live, the
                 # same press on button "Delete selected" scored 0.93, 0.70 and
@@ -3240,9 +3238,21 @@ class SafetyGate:
                 # target whose own name says send, submit, delete, pay or
                 # credentials always asks, whatever the score.
                 v = Verdict("confirm", floor, score, ms, backend)
+                v.voice_ok = self.voice_safe(cmd, under, targets, floor)
             else:
                 v = Verdict("allow", "", score, ms, backend)
         return v or Verdict("allow")
+
+    def voice_safe(self, cmd: Command, under: str, targets: Sequence[dict], reason: str) -> bool:
+        """May a spoken yes answer this question? Not when it is about money
+        or a secret: a payment, a purchase, a card, a password, a login. The
+        line, what it lands on, the reason and the person's request all count
+        (a task about paying keeps every question in it a click)."""
+        parts = [describe_command(cmd), under, reason, self.request or ""]
+        parts += [element_describe(el) for el in self._elements(cmd, targets)]
+        if cmd.verb in TEXT_VERBS:
+            parts.append(str(cmd.args.get("text") or ""))
+        return not payment_or_secret(" ".join(p for p in parts if p))
 
     def floors(
         self,
