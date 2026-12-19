@@ -1,13 +1,17 @@
-"""Checks for the contributor docs, roadmap and GitHub issue templates."""
+"""Checks for the contributor docs, roadmap and GitHub issue templates.
+
+The issue template .yml files use JSON syntax, which is a subset of YAML 1.2,
+so json.loads checks the whole file with only the standard library.
+"""
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from urllib.parse import unquote
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_DIR = ROOT / ".github" / "ISSUE_TEMPLATE"
@@ -53,7 +57,7 @@ def test_issue_templates_are_valid_yaml_with_required_fields() -> None:
     names = {p.name for p in forms}
     assert {"bug_report.yml", "feature_request.yml"} <= names
     for path in forms:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
         assert isinstance(data, dict), f"{path.name}: top level must be a mapping"
         for key in ("name", "description", "body"):
             assert key in data, f"{path.name}: missing {key}"
@@ -68,7 +72,7 @@ def test_issue_templates_are_valid_yaml_with_required_fields() -> None:
 
 def test_issue_template_config_is_valid_yaml() -> None:
     path = TEMPLATE_DIR / "config.yml"
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(data, dict), "config.yml: top level must be a mapping"
     assert isinstance(data.get("blank_issues_enabled"), bool), "config.yml: blank_issues_enabled must be true or false"
     links = data.get("contact_links", [])
