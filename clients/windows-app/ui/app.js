@@ -1033,7 +1033,9 @@
       const sub = (s) => String(s || '').replace(/\$(\d+)/g, (_, i) => (m[+i] || '').trim());
       return { hide: !!row.hide, text: noticePeriod(sub(row.text)), action: row.action || null, label: sub(row.label || '') };
     }
-    return { hide: false, text: noticePeriod(n), action: null, label: '' };
+    // An unmatched notice is never shown raw: one plain sentence and a way
+    // to open Settings, where the person can see what needs doing.
+    return { hide: false, text: 'Heffy ran into an unexpected problem.', action: 'settings:general', label: 'Open settings' };
   }
   function runNoticeAction(id) {
     if (!id) return;

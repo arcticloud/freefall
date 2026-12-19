@@ -476,6 +476,28 @@ def test_every_button_posts_the_message_that_acts():
         assert nav["urls"] == want.get("urls", []), (action, nav)
 
 
+def test_an_unmatched_notice_is_one_plain_sentence_with_open_settings():
+    """No raw internal wording reaches the person: an unmatched notice gets
+    the generic sentence and a button that opens Settings (the pill mapper
+    in contracts.rs shows the same sentence)."""
+    if shutil.which("node") is None:  # pragma: no cover
+        pytest.skip("node is not installed, so the table's own code cannot run")
+    raws = [
+        "ValueError: boom at line 3",
+        "Traceback (most recent call last): File x.py",
+        "Heffy has no key to check this model.",
+        "internal state: not set up",
+    ]
+    got = run_node({"raws": raws, "actions": ["settings:general"]})
+    for item in got["out"]:
+        assert item["row"] == -1, item
+        assert item["hide"] is False, item
+        assert item["text"] == "Heffy ran into an unexpected problem.", item
+        assert item["action"] == "settings:general", item
+        assert item["label"] == "Open settings", item
+    assert got["nav"]["settings:general"] == {"sends": [{"type": "open_settings_at", "tab": "general"}], "urls": []}
+
+
 def test_a_task_failure_that_mentions_a_proxy_is_never_a_live_failure():
     """The Live rows only match errors that lead with 'Live could not start:'."""
     if shutil.which("node") is None:  # pragma: no cover

@@ -915,8 +915,8 @@ pub fn clamp_answer(text: &str) -> String {
 /// 026-B1-messages: the companion's pill shows an error too. It shows the
 /// same sentence the panel's notice table (`NOTICE_TABLE` in ui/app.js)
 /// shows, matched by prefix — never a traceback, an exception name or an
-/// internal word. An error the table does not know passes through as it
-/// came, which is what the pill showed before the table existed.
+/// internal word. An error the table does not know becomes one generic
+/// sentence (the panel shows the same sentence with "Open settings").
 pub fn person_text(raw: &str) -> String {
     let t = raw.trim();
     if t.starts_with("Task failed: ") || t.starts_with("Model call failed (") {
@@ -988,7 +988,35 @@ pub fn person_text(raw: &str) -> String {
     if t.starts_with("Voice stays on this computer: Live is off") {
         return "Live is off while your voice stays on this PC.".into();
     }
-    raw.to_string()
+    // The controller's own short pill lines (not notices from the brain) are
+    // already plain words for the person; they pass through as they are.
+    for plain in [
+        "Stopped: \u{201c}stop\u{201d} was heard after the name",
+        "Heffy could not hear you.",
+        "Heffy is still finishing that request.",
+        "Hold the talk keys while you speak.",
+        "Speech recognized. Task did not start.",
+        "No speech model yet",
+        "No brain to talk to",
+        "No sound from the microphone",
+        "Microphone stopped: Live is off",
+        "Heffy runs on this PC: Live is off",
+        "Port taken by another program",
+        "Heffy stopped",
+        "Heffy is not running",
+        "Key not accepted",
+        "No model connected",
+        "Lost the connection",
+        "Blocked for safety",
+    ] {
+        if t.starts_with(plain) {
+            return t.to_string();
+        }
+    }
+    // Anything else the table does not know is never shown raw (internal
+    // words, exception names, stack-like text): the same generic sentence
+    // the panel shows, with its "Open settings" button.
+    "Heffy ran into an unexpected problem.".into()
 }
 
 /// The start-up question about the safety settings (U3-2): why, and each
@@ -1296,9 +1324,21 @@ mod notice_text_tests {
             "Heffy is still finishing that request.",
             "Hold the talk keys while you speak.",
             "Speech recognized. Task did not start.",
-            "Heffy has no key to check this model.",
+            "No speech model yet",
+            "Port taken by another program",
+            "Lost the connection: ask again",
         ] {
             assert_eq!(person_text(plain), plain, "{plain}");
+        }
+        // Anything the table does not know is one generic sentence, never raw
+        // internal text (the panel shows the same sentence with Open settings).
+        for raw in [
+            "ValueError: boom at line 3",
+            "Traceback (most recent call last): File x.py",
+            "Heffy has no key to check this model.",
+            "internal state: not set up",
+        ] {
+            assert_eq!(person_text(raw), "Heffy ran into an unexpected problem.", "{raw}");
         }
     }
 }
