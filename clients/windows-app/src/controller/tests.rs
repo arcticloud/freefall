@@ -5731,3 +5731,25 @@ fn a_failed_export_says_why_and_allows_another() {
     assert_eq!(h.rec.borrow().diag.len(), 2);
     assert_eq!(h.ctl.view().diag.phase, "exporting");
 }
+
+/// Finding 7: the headless port reports completion too (an error, since a
+/// headless run has no Save-as window) instead of leaving the controller in
+/// "exporting" forever.
+#[test]
+fn the_headless_diag_port_reports_completion_with_an_error() {
+    let (tx, rx) = channel();
+    let woke = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let signal = woke.clone();
+    let wake: Wake = Arc::new(move || signal.store(true, std::sync::atomic::Ordering::SeqCst));
+    let port = super::ports::no_diag(tx, wake);
+    port.export(json!({"app": {"version": "0.2.6"}}));
+    assert!(woke.load(std::sync::atomic::Ordering::SeqCst), "the UI thread was woken");
+    match rx.try_recv().expect("a completion was reported") {
+        Internal::Diag(d) => {
+            assert!(d.path.is_none());
+            let e = d.error.unwrap_or_default();
+            assert!(e.contains("desktop"), "{e}");
+        }
+        other => panic!("unexpected completion: {other:?}"),
+    }
+}

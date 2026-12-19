@@ -84,11 +84,26 @@ fn the_default_name_matches_the_brain_clis_shape() {
 fn the_last_update_check_is_a_fact_when_there_was_one() {
     let mut u = UpdateView::default();
     assert!(update_facts(Some(&u)).is_null());
-    u.message = "Heffy is up to date.".into();
+    u.phase = "idle".into();
+    u.message = r"Heffy could not check C:\Users\me\Downloads\private".into();
+    u.version = "0.2.7".into();
+    u.error = true;
+    u.refusal_code = "old_version_blocks_upgrade".into();
     u.last_check = 1_766_000_000.0;
     let f = update_facts(Some(&u));
-    assert_eq!(f["message"], "Heffy is up to date.");
-    assert!(f["phase"].as_str().unwrap_or("").is_empty() || f["phase"] == "idle");
+    // Structured facts only: the free-form message (errors, local paths)
+    // never rides along.
+    assert!(f.get("message").is_none());
+    assert_eq!(f["status"], "idle");
+    assert_eq!(f["error"], true);
+    assert_eq!(f["version"], "0.2.7");
+    assert_eq!(f["last_check"], 1_766_000_000.0);
+    assert_eq!(f["refusal_code"], "old_version_blocks_upgrade");
+    let text = f.to_string();
+    assert!(
+        !text.contains("Users") && !text.contains("Downloads") && !text.contains("could not"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -130,37 +145,41 @@ fn the_export_command_runs_the_brains_cli() {
     );
 }
 
-/// A python for the end-to-end zip test: the one named for tests, else
-/// `python` on PATH. `None` when this computer has none to run.
-fn test_python() -> Option<String> {
+/// A working Python for the tests that run the brain's real CLI: the one
+/// named for tests (`HEFFY_TEST_PYTHON`, the project venv), else `python`
+/// or `py` on PATH. A computer without a usable Python fails these tests
+/// instead of passing them as if skipped.
+fn test_python() -> String {
     if let Ok(p) = std::env::var("HEFFY_TEST_PYTHON") {
         if !p.trim().is_empty() {
-            return Some(p);
+            return p;
         }
     }
     for exe in ["python", "py"] {
         if std::process::Command::new(exe)
-            .arg("--version")
+            .args(["-c", "import heffy.cli"])
             .stdin(std::process::Stdio::null())
             .output()
             .is_ok_and(|o| o.status.success())
         {
-            return Some(exe.to_string());
+            return exe.to_string();
         }
     }
-    None
+    panic!("no Python that can import heffy.cli: run cargo test with the project venv on PATH or set HEFFY_TEST_PYTHON");
 }
 
 /// The one test that runs the brain's real export: fake keys in the log the
-/// export reads, the finished zip read back entry by entry, no fake secret
-/// anywhere in it. Needs a Python (the venv or any `python` on PATH);
-/// without one it says so and does not count itself a pass.
+/// export reads, the finished zip read back entry by entry, the fixture log
+/// present with its redactions, and no fake secret anywhere in the bundle.
+/// It requires a working test CLI and fails on any export error.
 #[test]
 fn no_fake_secret_survives_in_the_finished_zip() {
-    let Some(python) = test_python() else {
-        eprintln!("skipped: no python on this computer to run the brain's export (set HEFFY_TEST_PYTHON)");
-        return;
-    };
+    let python = test_python();
+    let _env_lock = DEV_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // A developer checkout's Python (E:\ft-build venv here) is not a
+    // trusted install path for `Launcher::pin`; the development run flag
+    // is what the app itself uses for its checkout brain.
+    let _dev = EnvSetting::set("HEFFY_DEV", "1");
     let tmp = std::env::temp_dir().join(format!("heffy-diag-zip-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     // The app's real layout: history, the update result and the logs in
@@ -171,22 +190,19 @@ fn no_fake_secret_survives_in_the_finished_zip() {
     // The fake secrets in the same contexts the brain's own redaction
     // tests use (`tests/test_diagnostics_export.py`), because that is what
     // the redactor is built to catch.
-    std::fs::write(
-        logs.join("app.log"),
-        [
-            format!("openai key {FAKE_OPENAI}"),
-            format!("anthropic key {FAKE_ANTHROPIC}"),
-            format!("google key {FAKE_GOOGLE}"),
-            format!("groq key {FAKE_GROQ}"),
-            format!("openrouter gateway {FAKE_OPENROUTER}"),
-            format!("Authorization: Bearer {FAKE_BEARER}"),
-            format!("login password={FAKE_PASSWORD}"),
-            format!("paid with card {FAKE_CARD}"),
-            format!("grouped card {FAKE_CARD_GROUPED}"),
-        ]
-        .join("\n"),
-    )
-    .unwrap();
+    let fixture = [
+        format!("openai key {FAKE_OPENAI}"),
+        format!("anthropic key {FAKE_ANTHROPIC}"),
+        format!("google key {FAKE_GOOGLE}"),
+        format!("groq key {FAKE_GROQ}"),
+        format!("openrouter gateway {FAKE_OPENROUTER}"),
+        format!("Authorization: Bearer {FAKE_BEARER}"),
+        format!("login password={FAKE_PASSWORD}"),
+        format!("paid with card {FAKE_CARD}"),
+        format!("grouped card {FAKE_CARD_GROUPED}"),
+    ]
+    .join("\n");
+    std::fs::write(logs.join("app.log"), &fixture).unwrap();
     std::fs::write(
         local.join("update-result.json"),
         br#"{"status":"up_to_date","checked_at":1766000000}"#.to_vec(),
@@ -197,7 +213,7 @@ fn no_fake_secret_survives_in_the_finished_zip() {
     let dest = tmp.join("heffy-diagnostics.zip");
     let l = Launcher::dev_python(PathBuf::from(&python));
     let facts = app_facts(env!("CARGO_PKG_VERSION"), false, None);
-    let out = run_with_env(
+    let saved = run_with_env(
         &l,
         &dest,
         &facts,
@@ -208,30 +224,43 @@ fn no_fake_secret_survives_in_the_finished_zip() {
             ("USERPROFILE".into(), tmp.join("home").to_string_lossy().into_owned()),
             ("APPDATA".into(), appdata.to_string_lossy().into_owned()),
         ],
-    );
-    match out {
-        Err(e) => {
-            // A computer whose venv has no Heffy installed cannot run the
-            // export at all; that is an environment gap, not this code.
-            let uninstalled = e.contains("No module named") || e.contains("not recognized") || e.contains("cannot find");
-            assert!(uninstalled, "the export failed for a real reason: {e}");
-            eprintln!("skipped: this python cannot run the brain's export ({e})");
-        }
-        Ok(saved) => {
-            assert!(saved.is_file());
-            let entries = read_zip_entries(&python, &saved);
-            for f in all_fake_secrets() {
-                assert!(!entries.contains(f), "a fake secret survived in the zip");
-            }
-            // The bundle really is what the app asked for.
-            let facts_json = zip_entry(&python, &saved, "facts.json");
-            let f: Value = serde_json::from_str(&facts_json).unwrap();
-            assert_eq!(f["app"]["version"], env!("CARGO_PKG_VERSION"));
-            let result = zip_entry(&python, &saved, "update-result.json");
-            assert!(result.contains("up_to_date"));
-            let _ = std::fs::remove_dir_all(&tmp);
-        }
+    )
+    .expect("the brain's export ran with the test Python and wrote the zip");
+    assert!(saved.is_file());
+    let entries = read_zip_entries(&python, &saved);
+    for f in all_fake_secrets() {
+        assert!(!entries.contains(f), "a fake secret survived in the zip: {f}");
     }
+    // The fixture log is really in the bundle, with its non-secret text
+    // kept and its secrets masked (so the absence check above means
+    // something).
+    let log = zip_entry(&python, &saved, "logs/app.txt");
+    assert!(log.contains("openai key"), "the fixture log is in the bundle: {log:?}");
+    assert!(log.contains("paid with card") && log.contains("Authorization: Bearer"), "{log:?}");
+    assert!(log.contains("[redacted]"), "the fixture log was redacted: {log:?}");
+    for kept in [
+        "openai key",
+        "anthropic key",
+        "google key",
+        "groq key",
+        "openrouter gateway",
+        "Authorization: Bearer",
+        "login password=",
+        "paid with card",
+        "grouped card",
+    ] {
+        assert!(log.contains(kept), "fixture text {kept:?} missing from bundle log: {log:?}");
+    }
+    // The bundle really is what the app asked for: the app's own structured
+    // facts, and the persisted update result as its own entry.
+    let facts_json = zip_entry(&python, &saved, "facts.json");
+    let f: Value = serde_json::from_str(&facts_json).unwrap();
+    assert_eq!(f["app"]["version"], env!("CARGO_PKG_VERSION"));
+    assert!(f["app"]["windows_build"].is_string() && f["app"]["arch"].is_string());
+    assert!(f["app"].get("update").is_some());
+    let result = zip_entry(&python, &saved, "update-result.json");
+    assert!(result.contains("up_to_date"));
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Every entry of the zip, concatenated, via Python's own `zipfile` (no
@@ -267,4 +296,173 @@ fn zip_entry(python: &str, zip: &Path, name: &str) -> String {
         .expect("python ran for the zip read");
     assert!(out.status.success(), "reading {name} failed: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Serializes the tests that temporarily set `HEFFY_DEV`.
+static DEV_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Sets or removes an environment variable for the test and restores its
+/// previous value on drop (even when an assertion fails).
+struct EnvSetting {
+    key: String,
+    old: Option<std::ffi::OsString>,
+}
+
+impl EnvSetting {
+    fn set(key: &str, value: &str) -> EnvSetting {
+        let old = std::env::var_os(key);
+        unsafe { std::env::set_var(key, value) };
+        EnvSetting { key: key.to_string(), old }
+    }
+
+    fn remove(key: &str) -> EnvSetting {
+        let old = std::env::var_os(key);
+        unsafe { std::env::remove_var(key) };
+        EnvSetting { key: key.to_string(), old }
+    }
+}
+
+impl Drop for EnvSetting {
+    fn drop(&mut self) {
+        match &self.old {
+            Some(v) => unsafe { std::env::set_var(&self.key, v) },
+            None => unsafe { std::env::remove_var(&self.key) },
+        }
+    }
+}
+
+/// Finding 1: the spawned export child is created with `env_clear()` and
+/// then only the allowlisted variables plus the app's facts: a variable of
+/// the parent process that is not on the list never reaches the child.
+#[test]
+fn the_spawned_export_child_gets_only_the_allowlist_environment() {
+    let python = test_python();
+    let leak = format!("HEFFY_TEST_INHERITED_LEAK_{}", std::process::id());
+    let _guard = EnvSetting::set(&leak, "must-not-reach-the-child");
+    let facts = app_facts("0.2.6", false, None);
+    let code = "import json,os;print(json.dumps(dict(os.environ)))";
+    let launcher = Launcher {
+        program: PathBuf::from(&python),
+        prefix: vec!["-c".into(), code.into()],
+        bundled: false,
+    };
+    let mut cmd = command_for(&launcher, Path::new("unused.zip"), &facts);
+    let out = cmd.output().expect("the probe Python ran");
+    assert!(out.status.success(), "probe failed: {}", String::from_utf8_lossy(&out.stderr));
+    let env: Value = serde_json::from_slice(&out.stdout).expect("the probe printed JSON");
+    let obj = env.as_object().expect("an environment object");
+    assert!(
+        !obj.keys().any(|k| k.eq_ignore_ascii_case(&leak)),
+        "a parent variable outside the allowlist reached the child: {leak}"
+    );
+    let facts_env = obj
+        .get(APP_FACTS_ENV)
+        .and_then(|v| v.as_str())
+        .expect("the app facts are in the child's environment");
+    let f: Value = serde_json::from_str(facts_env).unwrap();
+    assert_eq!(f["app"]["version"], "0.2.6");
+    assert!(obj.keys().any(|k| k.eq_ignore_ascii_case("PATH")));
+    assert_eq!(obj.get("PYTHONUTF8").and_then(|v| v.as_str()), Some("1"));
+    assert_eq!(obj.get("PYTHONUNBUFFERED").and_then(|v| v.as_str()), Some("1"));
+    // The allowlist itself: exactly what `export_env` chose, no more.
+    let expected: std::collections::HashSet<String> = export_env(std::env::vars_os(), &facts)
+        .into_iter()
+        .map(|(k, _)| k.to_string_lossy().to_uppercase())
+        .collect();
+    let got: std::collections::HashSet<String> = obj.keys().map(|k| k.to_uppercase()).collect();
+    assert_eq!(got, expected, "the child's environment must be exactly the allowlist");
+}
+
+/// Finding 5: an existing default name is not offered again; the default
+/// becomes `<stem>-2.zip`, `<stem>-3.zip`, ...
+#[test]
+fn a_taken_default_name_gets_a_free_suffix() {
+    let dir = std::env::temp_dir().join(format!("heffy-diag-free-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let base = "heffy-diagnostics-20261219-0742.zip";
+    assert_eq!(free_default_name(&dir, base), base);
+    std::fs::write(dir.join(base), b"x").unwrap();
+    assert_eq!(free_default_name(&dir, base), "heffy-diagnostics-20261219-0742-2.zip");
+    std::fs::write(dir.join("heffy-diagnostics-20261219-0742-2.zip"), b"x").unwrap();
+    assert_eq!(free_default_name(&dir, base), "heffy-diagnostics-20261219-0742-3.zip");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Finding 11: `UBR` is a DWORD and stays on the version line.
+#[test]
+fn the_windows_build_line_keeps_the_patch_revision() {
+    assert_eq!(build_line("26100", Some(4652)), "10.0.26100.4652");
+    assert_eq!(build_line("26100", None), "10.0.26100");
+}
+
+/// Finding 11, against this Windows: the real registry read gives all four
+/// parts, including the DWORD `UBR` revision.
+#[cfg(windows)]
+#[test]
+fn the_registry_build_is_read_with_its_dword_revision() {
+    let b = windows_build();
+    let parts: Vec<&str> = b.split('.').collect();
+    assert_eq!(parts.len(), 4, "expected 10.0.<build>.<UBR>, got {b:?}");
+    assert_eq!(&parts[..2], &["10", "0"]);
+    assert!(!parts[2].is_empty() && parts[2].chars().all(|c| c.is_ascii_digit()), "{b}");
+    assert!(!parts[3].is_empty() && parts[3].chars().all(|c| c.is_ascii_digit()), "{b}");
+}
+
+/// Finding 6: only the HRESULT for an explicit dismissal is cancellation;
+/// every other COM failure must surface as an error.
+#[test]
+fn only_an_explicit_cancel_counts_as_cancellation() {
+    assert!(is_cancelled_code(0x8007_04C7u32 as i32));
+    assert!(!is_cancelled_code(0x8000_4005u32 as i32));
+    assert!(!is_cancelled_code(0));
+}
+
+/// Finding 7: a failed helper-thread start clears the busy flag and sends
+/// the completion error, so About cannot stay "exporting" forever.
+#[test]
+fn a_failed_worker_start_reports_an_error_and_clears_busy() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let woke = Arc::new(AtomicBool::new(false));
+    let flag = woke.clone();
+    let wake: Wake = Arc::new(move || flag.store(true, Ordering::SeqCst));
+    let worker = Worker::new(PathBuf::from("missing-python.exe"), tx, wake);
+    worker.busy.store(true, Ordering::SeqCst);
+    worker.report_start_failure(&std::io::Error::other("thread limit"));
+    assert!(!worker.busy.load(Ordering::SeqCst), "the busy flag must be cleared");
+    match rx.try_recv().expect("a completion was reported") {
+        Internal::Diag(d) => {
+            assert!(d.path.is_none());
+            let e = d.error.unwrap_or_default();
+            assert!(e.contains("could not start the diagnostics export"), "{e}");
+            assert!(e.contains("thread limit"), "{e}");
+        }
+        other => panic!("unexpected completion: {other:?}"),
+    }
+    assert!(woke.load(Ordering::SeqCst), "the UI thread was woken");
+}
+
+/// Finding 2: the export runs through `Launcher::pin()` before spawning;
+/// when the program cannot be vouched for, no child runs and the error
+/// says the check failed.
+#[test]
+fn the_export_pins_its_program_before_spawning() {
+    let _env_lock = DEV_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _dev = EnvSetting::remove("HEFFY_DEV");
+    let launcher = Launcher::dev_python(PathBuf::from(r"Z:\no-such-folder\no-python.exe"));
+    let dest = std::env::temp_dir().join("heffy-diag-pin-never.zip");
+    let _ = std::fs::remove_file(&dest);
+    let err = run_with_env(&launcher, &dest, &app_facts("0.2.6", false, None), &[]).unwrap_err();
+    assert!(err.contains("could not check its export program"), "{err}");
+    assert!(!dest.exists(), "no export ran without a pinned program");
+}
+
+/// Finding 3: the Save-as dialog's capture-shield hook installs on this
+/// thread and cleans up its tracked handles on drop.
+#[cfg(windows)]
+#[test]
+fn the_dialog_shield_hook_installs_and_cleans_up() {
+    let guard = DialogShield::install().expect("a thread-local CBT hook installs");
+    drop(guard);
+    assert!(DIALOG_WINDOWS.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
 }

@@ -178,16 +178,26 @@ pub trait DiagPort {
     fn export(&self, facts: serde_json::Value);
 }
 
-/// A port that reports the export failing at once (headless runs, which
-/// have no person at the desktop to answer a Save-as dialog).
-pub fn no_diag() -> Box<dyn DiagPort> {
-    Box::new(NoDiag)
+/// A port that reports the export finishing at once (headless runs, which
+/// have no person at the desktop to answer a Save-as dialog): it never
+/// leaves the About row stuck in "exporting".
+pub fn no_diag(internal: Sender<Internal>, wake: Wake) -> Box<dyn DiagPort> {
+    Box::new(NoDiag { internal, wake })
 }
 
-struct NoDiag;
+struct NoDiag {
+    internal: Sender<Internal>,
+    wake: Wake,
+}
 
 impl DiagPort for NoDiag {
-    fn export(&self, _facts: serde_json::Value) {}
+    fn export(&self, _facts: serde_json::Value) {
+        let _ = self.internal.send(Internal::Diag(crate::diag_export::DiagDone {
+            path: None,
+            error: Some("Export diagnostics needs the Heffy desktop window; a headless run has no Save-as window.".into()),
+        }));
+        (self.wake)();
+    }
 }
 
 pub trait KeyPort {

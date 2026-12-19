@@ -483,8 +483,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Box::new(super::ports::NeverAway),
     )?;
     // A headless run has no person to answer the Save-as dialog: the
-    // export port does nothing (026-L6).
-    ports.diag = super::ports::no_diag();
+    // export port reports completion with an error instead (026-L6).
+    ports.diag = super::ports::no_diag(itx.clone(), wake.clone());
     let ctl = Controller::new(opts.clone(), ports, arx, wake, (itx, irx));
     let mut r = Runner {
         ctl,
