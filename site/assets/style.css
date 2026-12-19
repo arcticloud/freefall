@@ -1685,6 +1685,7 @@ html{scroll-padding-top:84px}
 .md>:first-child{margin-top:0}
 .md h2,.md h3,.md h4{color:var(--text)}
 .md h2{font-size:30px;line-height:1.1;letter-spacing:-.03em;margin:34px 0 12px;padding-top:26px;border-top:1px solid var(--line)}
+.md h2:first-child{margin-top:0;padding-top:0;border-top:0}
 .md h3{font-size:22px;line-height:1.2;letter-spacing:-.02em;margin:24px 0 9px}
 .md h4{font-size:17px;line-height:1.3;margin:20px 0 7px}
 .md p{margin:0 0 14px}

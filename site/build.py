@@ -107,7 +107,7 @@ def _inline(text: str) -> str:
 
     def link(match: re.Match[str]) -> str:
         label, href = match.group(1), match.group(2)
-        return f'<a href="{html.escape(href, quote=True)}">{label}</a>'
+        return f'<a href="{href}">{label}</a>'
 
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, text)
     text = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", text)
