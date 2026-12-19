@@ -8,7 +8,7 @@ Heffy 是一款 Windows 上的语音和屏幕助手。按住 Ctrl+Space，说出
 
 它免费开源，采用 MIT 许可证。更多介绍请见 [heffy.dev](https://heffy.dev)。
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## 适合谁用
 

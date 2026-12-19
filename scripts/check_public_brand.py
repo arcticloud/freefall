@@ -72,8 +72,7 @@ def check_html_assets() -> None:
             continue
         seen.add(path)
         text = path.read_text(encoding="utf-8")
-        # Built index lives at site/, the template src/index.html resolves from site/ too.
-        base = ROOT / "site" if path == ROOT / "site" / "src" / "index.html" else path.parent
+        base = path.parent
         for m in attr_re.finditer(text):
             raw = m.group(1).strip()
             if not raw or raw.startswith(("http://", "https://", "mailto:", "#", "data:", "javascript:", "{{")):
@@ -100,7 +99,7 @@ def check_site_build() -> None:
         fail("site/index.html still has template placeholders")
     if f"arcticloud/{OLD}" in built:
         fail("site/index.html still links to the upstream repository")
-    ok("python3 site/build.py writes site/index.html")
+    ok("python3 site/build.py validates the static site/index.html")
 
 
 def read_public(path: pathlib.Path) -> str:

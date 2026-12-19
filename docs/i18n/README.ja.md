@@ -8,7 +8,7 @@ Heffy は Windows 向けの音声・画面アシスタントです。Ctrl+Space 
 
 MIT ライセンスで公開されている、無料のオープンソースソフトウェアです。詳しくは [heffy.dev](https://heffy.dev) をご覧ください。
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## どんな人向けか
 

@@ -50,15 +50,15 @@ This file is the handoff for the remaining **internal** rename. The public surfa
 - `main` is at `e5f4d783ff114e8655d5065ee0acbebbf7098568`; this branch is based on `arcticloud/heffy-024` (`f8495eb`, 0.2.4). The draft PR to `main` therefore includes **0.2.4 + branding**.
 - Recommended order:
   1. Merge 0.2.4 (`arcticloud/heffy-024`) to `main` first, or merge this PR and accept it carries 0.2.4.
-  2. Land 0.2.5 first if it is ready, then rebase/merge branding on top (expect conflicts in `README.md`, `site/src/index.html`, `docs/i18n/*`, `clients/windows-app/README.md`).
+  2. Land 0.2.5 first if it is ready, then rebase/merge branding on top (expect conflicts in `README.md`, `site/index.html`, `docs/i18n/*`, `clients/windows-app/README.md`).
   3. Never force-push shared branches; resolve README/attribution conflicts by keeping exactly one attribution line at the end of English README and legal notices untouched.
 - Verify `python3 site/build.py` output is committed and `scripts/check_public_brand.py` runs in CI after merge.
 
 ### Issue 7 — Visual / GIF pipeline follow-ups
 - Current sources:
-  - Hero: `site/_compose_product.html` → `docs/assets/heffy-product.png` (Chromium headless, 1600×1000).
-  - OG: `site/_compose_og.html` → `site/assets/img/og.png` (1200×630).
-  - Demo GIF: `docs/assets/heffy-demo.gif` generated from `site/assets/video/hero-tight.mp4` with ffmpeg palette (`fps=12,scale=816:-1`, 489 KB); poster `docs/assets/heffy-demo-poster.png`.
+  - Hero: `site/index.html` → `docs/assets/heffy-product.png` (Chromium headless, 1600×1000).
+  - OG: `site/index.html` → `site/assets/img/og.png` (1200×630).
+  - Demo GIF: `docs/assets/heffy-demo.gif` generated from `site/assets/loops/02-invoices-to-anna-desk.mp4` with ffmpeg palette (`fps=12,scale=816:-1`, 489 KB); poster `docs/assets/heffy-demo-poster.png`.
   - Diagrams: `docs/diagrams/*.html` + `diag.css` → `docs/assets/heffy-{architecture,safety-flow,update-pipeline}.png` (Chromium headless).
 - Follow-ups: add a tiny render script/Make target so visuals don't drift; if a better demo capture exists, re-cut GIF (or use `<video autoplay muted loop playsinline poster=...>` and keep GIF fallback); keep `site/assets/img/og.png` referenced in site meta + GitHub social preview upload separately in repo settings; regenerate OG when copy changes.
 - The previous webp recompression was reverted (panel states collapsed to one image); if re-attempted, compare MD5 per file and perceptual diff before committing.

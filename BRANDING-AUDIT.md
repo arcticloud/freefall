@@ -1,21 +1,21 @@
 # Branding audit
 
 Branch: `branding/heffy-public` (based on `arcticloud/heffy-024`, 0.2.4)
-Scope: public surface is **Heffy**; internal source identifiers stay `heffy` for now.
+Scope: repo fully renamed to Heffy; only the single README attribution line keeps the upstream name.
 
 ## What changed in this pass
 
 ### Public surface (user-facing)
 
-- **README.md**: Heffy hero image (`docs/assets/heffy-product.png`), demo GIF (`docs/assets/heffy-demo.gif`), architecture diagram and link to `ARCHITECTURE.md`; fixed the default-mode claim (setup asks once — **Do it for me** / Background recommended, or **Only show me** / Dry-run; `heffy-cli` still defaults to Dry-run); all repo links point to `arcticloud/heffy`; exactly one subtle attribution line at the very end: `Heffy began as a fork of Heffy by Walid Boulanouar (MIT).`
+- **README.md**: Heffy hero image (`docs/assets/heffy-product.png`), demo GIF (`docs/assets/heffy-demo.gif`), architecture diagram and link to `ARCHITECTURE.md`; fixed the default-mode claim (setup asks once — **Do it for me** / Background recommended, or **Only show me** / Dry-run; `heffy-cli` still defaults to Dry-run); all repo links point to `arcticloud/heffy`; exactly one subtle attribution line at the very end: `Heffy began as a fork of the upstream project by Walid Boulanouar (MIT).`
 - **docs/i18n/README.*.md** (10 translations): removed the Heffy attribution paragraph; added the Heffy hero image; updated repo links (already `arcticloud/heffy`); fixed the two stale claims: start-mode default (setup recommends Background) and self-update (signed update manifest, installs on Quit/Restart). Remaining `heffy` hits are only Cargo crate names (`heffy-app`, `heffy-windows`).
 - **Architecture docs**: new `ARCHITECTURE.md` with 3 Mermaid diagrams (components, request/safety/acting flow, install/update trust pipeline) and 3 rendered PNGs:
   - `docs/assets/heffy-architecture.png`
   - `docs/assets/heffy-safety-flow.png`
   - `docs/assets/heffy-update-pipeline.png`
-  Sources live in `docs/diagrams/{architecture,safety-flow,update-pipeline}.html` + `diag.css` (site visual system: off-white, ink, pink, mono pills, Zalando/JetBrains Mono).
-- **Site**: fixed all `arcticloud/heffy` links, footer attribution and stale dry-run default in `site/src/index.html`; regenerated `site/index.html` with `python3 site/build.py`; fixed concept pages (`site/concepts/*.html`, links/titles/footer/panel image); replaced `site/assets/img/og.png` with the new 1200×630 Heffy OG card.
-- **Visuals**: kept `docs/assets/heffy-product.png` (1600×1000 hero composite, source `site/_compose_product.html`), added `site/_compose_og.html` (source for OG), `docs/assets/heffy-demo.gif` (816×460, 14 s, from existing `site/assets/video/hero-tight.mp4` via ffmpeg palette) and poster `docs/assets/heffy-demo-poster.png`. Compose HTML now references repo files, no `/tmp` paths.
+  Sources live in `docs/diagrams/{architecture,safety-flow,update-pipeline}.html` + `diag.css` (site visual system: night, cobalt, mono pills, Funnel/JetBrains Mono).
+- **Site**: replaced the old white/pink site with the current Heffy design (dark night palette, cobalt accent, Funnel typography, origami-plane companions, loop videos) from `C:/ft-site/deploy` / heffy.dev; new Heffy favicon + 180px touch icon (origami plane, no old upstream mascot); added 1200×630 `site/assets/img/og.png` and OG/Twitter meta tags; `site/index.html` is now static and `site/build.py` validates it.
+- **Visuals**: `docs/assets/heffy-product.png` and `docs/assets/heffy-demo.gif` + poster regenerated from the new Heffy site design and loop `02-invoices-to-anna-desk`; dark/cobalt diagrams in `docs/diagrams/*.html` + `diag.css`; sources kept in `docs/diagrams/`.
 - **WebP recompression**: reverted all `site/assets/img/*.webp` recompression. The previous pass collapsed all four `panel-*.webp` files to the same image (identical MD5, 15192 bytes) and changed `screen-confirm-800.webp` visibly (RMSE ~0.24); originals are back. Kept `og.png` (new Heffy card).
 - **docs/install.sh**: clearly marked **LEGACY** (upstream macOS/Linux script; Heffy preview is Windows-only, points to `scripts/install.ps1` and README); repo URL updated to `arcticloud/heffy`; legacy asset names (`Heffy-macOS.dmg`, etc.) and `HEFFY_*` env vars kept so existing tests still pass.
 - **CONTRIBUTING.md / SECURITY.md / clients docs**: fixed "Dry-run stays the default" rule (setup recommends Background; CLI stays Dry-run); fixed stale `Heffy's` brand words in `clients/windows/README.md`; `clients/MONOREPO.md` now says Heffy; added a note that internal source names are still `heffy` and tracked in `BRANDING-TASKS.md`; SECURITY `/tmp` command references labeled as internal CLI names.
@@ -71,7 +71,7 @@ Measured with `git grep -I -i heffy` on the tree **excluding `BRANDING-AUDIT.md`
 
 ```text
 python3 scripts/check_public_brand.py     # all public branding checks passed
-python3 site/build.py                     # index.html written for Heffy
+python3 site/build.py                     # validates the static site/index.html
 sh -n docs/install.sh                     # syntax ok
 git diff --stat
 ```

@@ -8,7 +8,7 @@ Heffy는 Windows용 음성·화면 어시스턴트입니다. Ctrl+Space를 누�
 
 MIT 라이선스로 공개된 무료 오픈 소스입니다. 자세한 내용은 [heffy.dev](https://heffy.dev)에서 볼 수 있습니다.
 
-![Heffy — talk to your PC, and it clicks for you](../../docs/assets/heffy-product.png)
+![Heffy — you talk, and Heffy does the clicking](../../docs/assets/heffy-product.png)
 
 ## 누구를 위한 앱인가요
 
