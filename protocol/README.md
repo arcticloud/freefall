@@ -118,6 +118,32 @@ on one side and not here fails the tests.
   frame at most 3 s old, and is not sent without one.
 - The brain listens on loopback only unless the user opts into a remote brain.
 
+## The action ledger (exactly-once steps, issue #11)
+
+The same planner step must never click, type or launch twice. The brain
+sends every action line with two optional ids: `task_id` (the task it
+belongs to, as the brain's task store numbers tasks) and `step_id` (which
+planner step it applies, unique within the task and never reused for a
+different action of it). The client records each step in its own ledger
+and answers a line whose step is already applied with
+`ok: true` and an `observed` `StepObservation` instead of acting again:
+`{"via": "ledger", "status": "already_applied", "step_id": ...}`. The brain
+never re-sends a step whose observation says `already_applied`.
+
+`status` `uncertain` says the client cannot vouch for the step (it was
+interrupted with it, or was restarted while it ran): nothing repeats
+blindly, the planner reads the screen and decides. `status` `not_retried`
+says the step failed earlier and the line carried no `retry`: a failed
+step runs again only when the brain re-sends the same step with
+`retry: true`.
+
+The fields are optional in both directions, so an older brain keeps the
+current behaviour (no ledger, every line runs) and an older client
+ignores the ids and acts as before. The ledger stores no screen content
+and no typed text: its key is a SHA-256 over the action kind, the app or
+display the line acts on, the target element's id and name, the SHA-256
+of any typed text, the task id and the step id.
+
 ## Routines of instant commands
 
 The app can save a short list of instant commands under a name (the person
