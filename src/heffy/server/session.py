@@ -410,6 +410,12 @@ class Session(WakeListening):
             self.telemetry = Telemetry(cfg.runs_dir, self.clock, session_id=self.id)
 
     async def emit(self, kind, **data):
+        # 026-B2: a notice that belongs to one mode passes `mode=`; it goes
+        # out only while this session runs in that mode, and the tag itself
+        # never reaches the client.
+        only = data.pop("mode", None)
+        if only is not None and only != self.mode:
+            return
         if self.ws is not None:
             await self.ws.send(
                 json.dumps(
