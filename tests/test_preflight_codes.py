@@ -578,10 +578,13 @@ def test_access_denied_during_path_lookups_is_no_permission_and_the_doctor_answe
     monkeypatch.setattr(Path, "is_dir", lambda self, *args, **kwargs: False)
     # The WebView2 runtime is here and readable; only the required data
     # folders are denied, so the reason must be no_permission.
+    # A Windows brain runs this check on every platform; keep the live probes
+    # for the denied path lookups, but fix the Windows-only facts.
     probes = replace(
         pc.live_probes(),
         platform="win32",
         windows_version=lambda: (10, 22_631),
+        machine=lambda: "AMD64",
         webview2=lambda: True,
     )
     facts = pc.inspect(probes)
@@ -612,6 +615,7 @@ def test_denied_target_folder_is_no_permission_even_with_a_writable_ancestor(mon
         pc.live_probes(),
         platform="win32",
         windows_version=lambda: (10, 22_631),
+        machine=lambda: "AMD64",
         webview2=lambda: True,
     )
     facts = pc.inspect(probes)
