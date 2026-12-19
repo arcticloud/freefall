@@ -66,18 +66,45 @@ pub const USAGE: &str = "\
        heffy-cli diagnostics export [--out PATH]  save a redacted diagnostics zip";
 
 /// `None`: not an agent command (the session client's own flags follow).
+/// Relative `diagnostics export --out` paths are resolved against the
+/// process's current folder before hardening moves it (call this from
+/// `main` before `harden_process`).
 pub fn parse(args: &[String]) -> Option<Result<Agent, String>> {
-    parse_with_cwd(args, None)
+    let profile = profile_from_env();
+    parse_with_resolver(args, profile.as_deref(), &absolute_path)
 }
 
-/// Parse agent commands, resolving a relative `diagnostics export --out`
-/// against `cwd` only after the command and its options are recognized.
-pub fn parse_with_cwd(args: &[String], cwd: Option<&Path>) -> Option<Result<Agent, String>> {
+/// The profile folder `~` names: `USERPROFILE` on Windows, `HOME` elsewhere.
+fn profile_from_env() -> Option<String> {
+    #[cfg(windows)]
+    {
+        std::env::var("USERPROFILE").ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var("HOME").ok()
+    }
+}
+
+/// Make a relative path absolute with `std::path::absolute`, which uses the
+/// process's current folder on every drive (`GetFullPathNameW` on Windows).
+fn absolute_path(path: &Path) -> Result<PathBuf, String> {
+    std::path::absolute(path)
+        .map_err(|e| format!("--out path cannot be resolved: {} ({e})", path.display()))
+}
+
+/// Parse agent commands, resolving a `diagnostics export --out` path only
+/// after the command and its options are recognized.
+fn parse_with_resolver(
+    args: &[String],
+    profile: Option<&str>,
+    absolute: &dyn Fn(&Path) -> Result<PathBuf, String>,
+) -> Option<Result<Agent, String>> {
     let (first, rest) = args.split_first()?;
     match first.as_str() {
         "mcp" => Some(parse_mcp(rest)),
         "doctor" => Some(parse_doctor(rest)),
-        "diagnostics" => Some(parse_diagnostics(rest, cwd)),
+        "diagnostics" => Some(parse_diagnostics(rest, profile, absolute)),
         _ => None,
     }
 }
@@ -110,16 +137,11 @@ fn parse_mcp(rest: &[String]) -> Result<Agent, String> {
     Ok(Agent::PrintConfig(client))
 }
 
-fn resolve_out(value: &str, cwd: Option<&Path>) -> Result<String, String> {
-    resolve_out_with(value, cwd, std::env::var("USERPROFILE").ok().as_deref())
-}
-
-/// Resolve a `diagnostics export --out` path before process hardening moves
-/// the current folder to System32: `~`, `~\` and `~/` name the user's
-/// profile folder; drive-relative (`C:foo`), root-relative (`\foo`) and
-/// plain relative paths resolve against the folder Heffy started in. A path
-/// that cannot be made absolute is refused.
-fn resolve_out_with(value: &str, cwd: Option<&Path>, profile: Option<&str>) -> Result<String, String> {
+fn resolve_out(
+    value: &str,
+    profile: Option<&str>,
+    absolute: &dyn Fn(&Path) -> Result<PathBuf, String>,
+) -> Result<String, String> {
     if value.is_empty() {
         return Err("--out needs a path".into());
     }
@@ -128,7 +150,7 @@ fn resolve_out_with(value: &str, cwd: Option<&Path>, profile: Option<&str>) -> R
     if path.is_absolute() {
         return Ok(expanded);
     }
-    let resolved = resolve_against_start(path, cwd)?;
+    let resolved = absolute(path)?;
     let done = resolved.to_string_lossy().into_owned();
     if Path::new(&done).is_absolute() {
         Ok(done)
@@ -137,64 +159,90 @@ fn resolve_out_with(value: &str, cwd: Option<&Path>, profile: Option<&str>) -> R
     }
 }
 
+fn usable_profile<'a>(profile: Option<&'a str>, value: &str) -> Result<&'a str, String> {
+    match profile {
+        Some(profile) if !profile.is_empty() && Path::new(profile).is_absolute() => Ok(profile),
+        _ => Err(format!(
+            "--out path cannot be resolved: {value} (the user profile folder is not set)"
+        )),
+    }
+}
+
+/// Resolve a `diagnostics export --out` path before process hardening moves
+/// the current folder to System32: `~`, `~\` and `~/` name the user's
+/// profile folder; drive-relative (`C:foo`, any drive), root-relative
+/// (`\foo`) and plain relative paths become absolute through the process's
+/// current folders. A path that cannot be made absolute is refused.
+#[cfg(windows)]
 fn expand_user_path(value: &str, profile: Option<&str>) -> Result<String, String> {
+    if value == "~" {
+        return Ok(usable_profile(profile, value)?.to_string());
+    }
     let Some(rest) = value.strip_prefix('~') else {
         return Ok(value.to_string());
     };
-    if !(rest.is_empty() || rest.starts_with('\\') || rest.starts_with('/')) {
+    if !(rest.starts_with('\\') || rest.starts_with('/')) {
         return Err(format!("--out path cannot be resolved: {value}"));
     }
-    let profile = profile.unwrap_or("");
-    if profile.is_empty() || !Path::new(profile).is_absolute() {
-        return Err("--out path cannot be resolved: the user profile folder (USERPROFILE) is not set".into());
-    }
-    if rest.is_empty() {
-        return Ok(profile.to_string());
-    }
-    let tail = rest[1..].trim_start_matches(['\\', '/']).replace('/', "\\");
+    let profile = usable_profile(profile, value)?;
+    // Strip exactly one separator: anything left that is rooted or carries a
+    // drive/UNC prefix would replace the profile folder in `Path::join`.
+    let tail = &rest[1..];
     if tail.is_empty() {
         return Ok(profile.to_string());
     }
-    Ok(Path::new(profile).join(tail).to_string_lossy().into_owned())
-}
-
-fn resolve_against_start(path: &Path, cwd: Option<&Path>) -> Result<PathBuf, String> {
-    const CANNOT: &str = "--out path cannot be resolved";
-    let Some(cwd) = cwd.filter(|folder| folder.is_absolute()) else {
-        return Err(CANNOT.into());
-    };
-    let mut parts = path.components();
-    match parts.next() {
-        // Root-relative (`\foo`): the root of the drive Heffy started on.
-        Some(Component::RootDir) => {
-            let mut out = PathBuf::new();
-            if let Some(Component::Prefix(prefix)) = cwd.components().next() {
-                out.push(prefix.as_os_str());
-            }
-            out.push(path);
-            Ok(out)
-        }
-        // Drive-relative (`C:foo`): relative to the start folder only on the
-        // drive Heffy started on; another drive's remembered folder is unknown.
-        Some(Component::Prefix(prefix)) if !path.has_root() => {
-            let wanted = prefix.as_os_str().to_string_lossy().into_owned();
-            let same_drive = matches!(cwd.components().next(), Some(Component::Prefix(start))
-                if start.as_os_str().to_string_lossy().eq_ignore_ascii_case(&wanted));
-            if !same_drive {
-                return Err(format!("{CANNOT}: {} is on another drive", path.display()));
-            }
-            let rest: PathBuf = parts.collect();
-            Ok(if rest.as_os_str().is_empty() {
-                cwd.to_path_buf()
-            } else {
-                cwd.join(rest)
-            })
-        }
-        _ => Ok(cwd.join(path)),
+    let tail_path = Path::new(tail);
+    if tail_path
+        .components()
+        .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+    {
+        return Err(format!("--out path cannot be resolved: {value}"));
     }
+    let tail = tail.replace('/', "\\");
+    let joined = Path::new(profile).join(tail);
+    if !joined.starts_with(Path::new(profile)) {
+        return Err(format!("--out path cannot be resolved: {value}"));
+    }
+    Ok(joined.to_string_lossy().into_owned())
 }
 
-fn parse_diagnostics(rest: &[String], cwd: Option<&Path>) -> Result<Agent, String> {
+/// POSIX home expansion: `~` and `~/...` name `HOME`, other `~user` forms
+/// are refused; `~\...` stays a literal relative name, as Python's
+/// `expanduser` leaves it.
+#[cfg(not(windows))]
+fn expand_user_path(value: &str, profile: Option<&str>) -> Result<String, String> {
+    if value == "~" {
+        return Ok(usable_profile(profile, value)?.to_string());
+    }
+    let Some(tail) = value.strip_prefix("~/") else {
+        if value.starts_with('~') && !value.starts_with("~\\") {
+            return Err(format!("--out path cannot be resolved: {value}"));
+        }
+        return Ok(value.to_string());
+    };
+    let profile = usable_profile(profile, value)?;
+    if tail.is_empty() {
+        return Ok(profile.to_string());
+    }
+    let tail_path = Path::new(tail);
+    if tail_path
+        .components()
+        .any(|c| matches!(c, Component::Prefix(_) | Component::RootDir))
+    {
+        return Err(format!("--out path cannot be resolved: {value}"));
+    }
+    let joined = Path::new(profile).join(tail_path);
+    if !joined.starts_with(Path::new(profile)) {
+        return Err(format!("--out path cannot be resolved: {value}"));
+    }
+    Ok(joined.to_string_lossy().into_owned())
+}
+
+fn parse_diagnostics(
+    rest: &[String],
+    profile: Option<&str>,
+    absolute: &dyn Fn(&Path) -> Result<PathBuf, String>,
+) -> Result<Agent, String> {
     let Some((command, arguments)) = rest.split_first() else {
         return Err("diagnostics needs a command: export".into());
     };
@@ -210,12 +258,12 @@ fn parse_diagnostics(rest: &[String], cwd: Option<&Path>) -> Result<Agent, Strin
                 return Err("--out needs a path".into());
             }
             args.push("--out".into());
-            args.push(resolve_out(value, cwd)?);
+            args.push(resolve_out(value, profile, absolute)?);
         } else if let Some(value) = arg.strip_prefix("--out=") {
             if value.is_empty() || (value.starts_with('-') && value != "-") {
                 return Err("--out needs a path".into());
             }
-            args.push(format!("--out={}", resolve_out(value, cwd)?));
+            args.push(format!("--out={}", resolve_out(value, profile, absolute)?));
         } else {
             args.push(arg.clone());
         }
@@ -522,13 +570,14 @@ mod tests {
         assert!(parse(&s(&["mcp", "--print-config", "--client"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--print-config", "--http", "x"])).unwrap().is_err());
         assert!(parse(&s(&["mcp", "--client", "codex"])).unwrap().is_err());
+        let absolute_out = if cfg!(windows) { r"C:\out\bundle.zip" } else { "/out/bundle.zip" };
         assert_eq!(
-            parse(&s(&["diagnostics", "export", "--out", r"C:\out\bundle.zip"])),
+            parse(&s(&["diagnostics", "export", "--out", absolute_out])),
             Some(Ok(Agent::Diagnostics(s(&[
                 "diagnostics",
                 "export",
                 "--out",
-                r"C:\out\bundle.zip"
+                absolute_out
             ]))))
         );
         assert!(parse(&s(&["diagnostics"])).unwrap().is_err());
@@ -556,12 +605,35 @@ mod tests {
         }
     }
 
+    fn out_path_with(
+        args: &[&str],
+        profile: Option<&str>,
+        absolute: &dyn Fn(&Path) -> Result<PathBuf, String>,
+    ) -> Result<String, String> {
+        match parse_with_resolver(&s(args), profile, absolute) {
+            Some(Ok(Agent::Diagnostics(a))) => match a.last() {
+                Some(last) => Ok(last.strip_prefix("--out=").unwrap_or(last).to_string()),
+                None => Ok(String::new()),
+            },
+            Some(Err(e)) => Err(e),
+            Some(other) => panic!("expected diagnostics, got {other:?}"),
+            None => panic!("not an agent command"),
+        }
+    }
+
     #[test]
     fn relative_diagnostics_out_paths_are_resolved_after_parsing_diagnostics_only() {
         let cwd = std::env::temp_dir().join("heffy-diagnostics-start-folder");
+        let resolve_from_cwd =
+            |p: &Path| -> Result<PathBuf, String> { Ok(std::path::absolute(&cwd).unwrap().join(p)) };
+        let profile = if cfg!(windows) { r"C:\Users\Ann" } else { "/home/ann" };
         let expected_file = cwd.join("bundle.zip").to_string_lossy().into_owned();
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out", "bundle.zip"]), Some(&cwd)),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out", "bundle.zip"]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Ok(Agent::Diagnostics(s(&[
                 "diagnostics",
                 "export",
@@ -571,7 +643,11 @@ mod tests {
         );
         let expected_equals = format!("--out={}", cwd.join("nested/bundle.zip").display());
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out=nested/bundle.zip"]), Some(&cwd)),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out=nested/bundle.zip"]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Ok(Agent::Diagnostics(s(&[
                 "diagnostics",
                 "export",
@@ -580,7 +656,11 @@ mod tests {
         );
         let absolute = std::env::temp_dir().join("already.zip").to_string_lossy().into_owned();
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out", absolute.as_str()]), Some(&cwd)),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out", absolute.as_str()]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Ok(Agent::Diagnostics(s(&[
                 "diagnostics",
                 "export",
@@ -588,10 +668,13 @@ mod tests {
                 absolute.as_str()
             ]))))
         );
-        let profile = std::env::var("USERPROFILE").expect("USERPROFILE is set on Windows");
-        let expected_home = Path::new(&profile).join("bundle.zip").to_string_lossy().into_owned();
+        let expected_home = Path::new(profile).join("bundle.zip").to_string_lossy().into_owned();
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out", "~/bundle.zip"]), Some(&cwd)),
+            parse_with_resolver(
+                &s(&["diagnostics", "export", "--out", "~/bundle.zip"]),
+                Some(profile),
+                &resolve_from_cwd
+            ),
             Some(Ok(Agent::Diagnostics(s(&[
                 "diagnostics",
                 "export",
@@ -600,128 +683,225 @@ mod tests {
             ]))))
         );
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out"]), Some(&cwd)),
+            parse_with_resolver(&s(&["diagnostics", "export", "--out"]), Some(profile), &resolve_from_cwd),
             Some(Err("--out needs a path".into()))
         );
         assert_eq!(
-            parse_with_cwd(&s(&["diagnostics", "export", "--out="]), Some(&cwd)),
+            parse_with_resolver(&s(&["diagnostics", "export", "--out="]), Some(profile), &resolve_from_cwd),
             Some(Err("--out needs a path".into()))
         );
         // Session arguments are not rewritten even when their text contains `--out`.
-        assert_eq!(parse_with_cwd(&s(&["--out", "bundle.zip"]), Some(&cwd)), None);
-        assert_eq!(parse_with_cwd(&s(&["--text", "--out"]), Some(&cwd)), None);
+        assert_eq!(
+            parse_with_resolver(&s(&["--out", "bundle.zip"]), Some(profile), &resolve_from_cwd),
+            None
+        );
+        assert_eq!(
+            parse_with_resolver(&s(&["--text", "--out"]), Some(profile), &resolve_from_cwd),
+            None
+        );
     }
 
+    #[cfg(windows)]
     #[test]
-    fn drive_relative_root_relative_and_tilde_paths_are_resolved_before_hardening() {
-        let cwd = Path::new(r"C:\Users\Ann\project");
-        let out_path = |args: &[&str], cwd: Option<&Path>| -> Result<String, String> {
-            match parse_with_cwd(&s(args), cwd) {
-                Some(Ok(Agent::Diagnostics(a))) => match a.last() {
-                    Some(last) => Ok(last.strip_prefix("--out=").unwrap_or(last).to_string()),
-                    None => Ok(String::new()),
-                },
-                Some(Err(e)) => Err(e),
-                Some(other) => panic!("expected diagnostics, got {other:?}"),
-                None => panic!("not an agent command"),
-            }
-        };
-        // Drive-relative paths resolve in the folder Heffy started in, not
-        // in System32 after hardening.
+    fn drive_relative_and_root_relative_out_paths_resolve_before_hardening() {
+        let cwd = std::env::current_dir().expect("current folder");
+        let cwd_text = cwd.to_string_lossy().into_owned();
+        let current_drive = cwd_text[..2].to_string();
+        let profile = Some(r"C:\Users\Ann");
+        // Same-drive drive-relative path resolves in the folder Heffy started
+        // in, not in System32 after hardening.
+        let same = format!("{current_drive}heffy-probe-same.zip");
+        let expected_same = cwd.join("heffy-probe-same.zip").to_string_lossy().into_owned();
         assert_eq!(
-            out_path(&["diagnostics", "export", "--out", "C:foo.zip"], Some(cwd)),
-            Ok(r"C:\Users\Ann\project\foo.zip".into())
-        );
-        assert_eq!(
-            out_path(&["diagnostics", "export", "--out=c:reports\\foo.zip"], Some(cwd)),
-            Ok(r"C:\Users\Ann\project\reports\foo.zip".into())
-        );
-        let err = out_path(
-            &["diagnostics", "export", "--out", "C:foo.zip"],
-            Some(Path::new(r"D:\start")),
-        )
-        .unwrap_err();
-        assert!(err.contains("cannot be resolved"), "{err}");
-        // Root-relative paths stay on the drive Heffy started on.
-        assert_eq!(
-            out_path(&["diagnostics", "export", "--out", "\\foo.zip"], Some(cwd)),
-            Ok(r"C:\foo.zip".into())
-        );
-        assert_eq!(
-            out_path(
-                &["diagnostics", "export", "--out", "\\foo.zip"],
-                Some(Path::new(r"D:\start"))
+            out_path_with(
+                &["diagnostics", "export", "--out", &same],
+                profile,
+                &absolute_path
             ),
-            Ok(r"D:\foo.zip".into())
+            Ok(expected_same)
         );
-        assert!(out_path(&["diagnostics", "export", "--out", "\\foo.zip"], None).is_err());
-        // Literal tilde paths go to the user's profile folder.
-        let profile = std::env::var("USERPROFILE").expect("USERPROFILE is set on Windows");
-        let profile = profile.trim_end_matches(['\\', '/']);
+        // Cross-drive drive-relative path goes through std::path::absolute
+        // (that drive's process folder) instead of being refused.
+        let other_drive = if current_drive.eq_ignore_ascii_case("D:") { "C:" } else { "D:" };
+        let cross = format!("{other_drive}heffy-probe-cross.zip");
+        let expected_cross = std::path::absolute(Path::new(&cross)).expect("cross-drive path resolves");
+        assert!(expected_cross.is_absolute());
+        let got = out_path_with(
+            &["diagnostics", "export", "--out", &cross],
+            profile,
+            &absolute_path,
+        )
+        .unwrap();
+        assert_eq!(got, expected_cross.to_string_lossy());
+        assert!(got.to_ascii_lowercase().starts_with(&other_drive.to_ascii_lowercase()), "{got}");
+        // Root-relative path stays on the current drive.
+        let root = r"\heffy-probe-root.zip";
+        let expected_root = std::path::absolute(Path::new(root)).expect("root-relative path resolves");
         assert_eq!(
-            out_path(&["diagnostics", "export", "--out", r"~\notes\foo.zip"], Some(cwd)),
-            Ok(format!(r"{profile}\notes\foo.zip"))
+            out_path_with(&["diagnostics", "export", "--out", root], profile, &absolute_path),
+            Ok(expected_root.to_string_lossy().into_owned())
         );
-        assert_eq!(
-            out_path(&["diagnostics", "export", "--out", "~/notes/foo.zip"], Some(cwd)),
-            Ok(format!(r"{profile}\notes\foo.zip"))
-        );
-        assert_eq!(
-            out_path(&["diagnostics", "export", "--out", "~"], None),
-            Ok(profile.to_string())
-        );
-        assert!(out_path(&["diagnostics", "export", "--out", r"~other\foo.zip"], Some(cwd)).is_err());
-        // A path that cannot be resolved against a start folder is refused.
-        assert!(out_path(&["diagnostics", "export", "--out", "bundle.zip"], None).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
-    fn unresolved_out_paths_are_refused() {
-        let cwd = Path::new(r"C:\Users\Ann\project");
-        let home = Some(r"C:\Users\Ann");
-        assert_eq!(resolve_out_with(r"~\x", Some(cwd), home), Ok(r"C:\Users\Ann\x".into()));
-        assert_eq!(resolve_out_with("~/x", Some(cwd), home), Ok(r"C:\Users\Ann\x".into()));
-        assert_eq!(resolve_out_with("~", Some(cwd), home), Ok(r"C:\Users\Ann".into()));
+    fn tilde_paths_expand_against_the_injected_profile_and_rooted_suffixes_are_refused() {
+        let profile = Some(r"C:\Users\Ann");
+        let untouched = |p: &Path| -> Result<PathBuf, String> { Ok(p.to_path_buf()) };
         assert_eq!(
-            resolve_out_with(r"~\x", Some(cwd), Some(r"C:\Users\Ann\")),
+            out_path_with(&["diagnostics", "export", "--out", "~"], profile, &untouched),
+            Ok(r"C:\Users\Ann".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", r"~\x"], profile, &untouched),
             Ok(r"C:\Users\Ann\x".into())
         );
         assert_eq!(
-            resolve_out_with("C:x.zip", Some(cwd), home),
+            out_path_with(&["diagnostics", "export", "--out", "~/x"], profile, &untouched),
+            Ok(r"C:\Users\Ann\x".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", r"~\notes\foo.zip"], profile, &untouched),
+            Ok(r"C:\Users\Ann\notes\foo.zip".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "~/notes/foo.zip"], profile, &untouched),
+            Ok(r"C:\Users\Ann\notes\foo.zip".into())
+        );
+        assert_eq!(
+            out_path_with(
+                &["diagnostics", "export", "--out", r"~\x"],
+                Some(r"C:\Users\Ann\"),
+                &untouched
+            ),
+            Ok(r"C:\Users\Ann\x".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out=~/x"], profile, &untouched),
+            Ok(r"C:\Users\Ann\x".into())
+        );
+        // A tilde suffix that is rooted or carries a drive/UNC prefix must be
+        // refused before Path::join can replace the profile folder.
+        for bad in [
+            r"~\C:\x",
+            r"~/\\server\x",
+            r"~/C:x",
+            r"~/\x",
+            r"~\D:relative",
+            r"~\\server\share\x",
+            r"~other\x",
+            r"~other",
+        ] {
+            let got = out_path_with(&["diagnostics", "export", "--out", bad], profile, &untouched);
+            assert!(got.is_err(), "{bad:?} became {got:?}");
+        }
+        for profile in [None, Some(""), Some(r"relative\home")] {
+            let got = out_path_with(&["diagnostics", "export", "--out", r"~\x"], profile, &untouched);
+            assert!(got.is_err(), "profile {profile:?} became {got:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unresolved_out_paths_are_refused() {
+        let profile = Some(r"C:\Users\Ann");
+        let resolve = |p: &Path| -> Result<PathBuf, String> {
+            let text = p.to_string_lossy();
+            match text.as_ref() {
+                "C:x.zip" => Ok(r"C:\Users\Ann\project\x.zip".into()),
+                "D:x.zip" => Ok(r"D:\start-on-d\x.zip".into()),
+                r"\x.zip" => Ok(r"C:\x.zip".into()),
+                "-" => Ok(r"C:\Users\Ann\project\-".into()),
+                "relative.zip" => Ok(r"C:\Users\Ann\project\relative.zip".into()),
+                "stays-relative.zip" => Ok(PathBuf::from("stays-relative.zip")),
+                "cannot.zip" => Err("--out path cannot be resolved: simulated failure".into()),
+                _ => Ok(Path::new(r"C:\Users\Ann\project").join(p)),
+            }
+        };
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "C:x.zip"], profile, &resolve),
             Ok(r"C:\Users\Ann\project\x.zip".into())
         );
         assert_eq!(
-            resolve_out_with("C:", Some(cwd), home),
-            Ok(r"C:\Users\Ann\project".into())
+            out_path_with(&["diagnostics", "export", "--out", "D:x.zip"], profile, &resolve),
+            Ok(r"D:\start-on-d\x.zip".into())
         );
-        assert_eq!(resolve_out_with(r"\x.zip", Some(cwd), home), Ok(r"C:\x.zip".into()));
         assert_eq!(
-            resolve_out_with(r"\\server\share\x.zip", None, home),
+            out_path_with(&["diagnostics", "export", "--out", r"\x.zip"], profile, &resolve),
+            Ok(r"C:\x.zip".into())
+        );
+        assert_eq!(
+            out_path_with(
+                &["diagnostics", "export", "--out", r"\\server\share\x.zip"],
+                profile,
+                &resolve
+            ),
             Ok(r"\\server\share\x.zip".into())
         );
         assert_eq!(
-            resolve_out_with(r"C:\out\x.zip", None, home),
+            out_path_with(&["diagnostics", "export", "--out", r"C:\out\x.zip"], profile, &resolve),
             Ok(r"C:\out\x.zip".into())
         );
         assert_eq!(
-            resolve_out_with("-", Some(cwd), home),
+            out_path_with(&["diagnostics", "export", "--out", "-"], profile, &resolve),
             Ok(r"C:\Users\Ann\project\-".into())
         );
-        for (value, cwd, profile) in [
-            ("", Some(cwd), home),
-            (r"~\x", Some(cwd), None),
-            (r"~\x", Some(cwd), Some("")),
-            (r"~\x", Some(cwd), Some(r"relative\home")),
-            (r"~other\x", Some(cwd), home),
-            ("C:x.zip", None, home),
-            ("C:x.zip", Some(Path::new(r"D:\start")), home),
-            (r"\x.zip", None, home),
-            ("relative.zip", None, home),
-            ("relative.zip", Some(Path::new(r"relative\start")), home),
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "relative.zip"], profile, &resolve),
+            Ok(r"C:\Users\Ann\project\relative.zip".into())
+        );
+        for (value, profile) in [
+            ("", Some(r"C:\Users\Ann")),
+            ("stays-relative.zip", Some(r"C:\Users\Ann")),
+            ("cannot.zip", Some(r"C:\Users\Ann")),
+            (r"~\x", None),
         ] {
-            let got = resolve_out_with(value, cwd, profile);
-            assert!(got.is_err(), "{value:?} with {cwd:?} and {profile:?} became {got:?}");
+            let got = out_path_with(&["diagnostics", "export", "--out", value], profile, &resolve);
+            assert!(got.is_err(), "{value:?} with {profile:?} became {got:?}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn posix_tilde_and_relative_paths_resolve_before_hardening() {
+        let cwd = Path::new("/work/project");
+        let resolve = |p: &Path| -> Result<PathBuf, String> { Ok(cwd.join(p)) };
+        let home = Some("/home/ann");
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "~"], home, &resolve),
+            Ok("/home/ann".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "~/notes/foo.zip"], home, &resolve),
+            Ok("/home/ann/notes/foo.zip".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "bundle.zip"], home, &resolve),
+            Ok("/work/project/bundle.zip".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", "/abs/out.zip"], home, &resolve),
+            Ok("/abs/out.zip".into())
+        );
+        assert_eq!(
+            out_path_with(&["diagnostics", "export", "--out", r"~\x"], home, &resolve),
+            Ok(r"/work/project/~\x".into())
+        );
+        for (bad, profile) in [
+            ("~//x", home),
+            ("~/x", None),
+            ("~/x", Some("")),
+            ("~/x", Some("relative/home")),
+            ("~other/x", home),
+            ("~other", home),
+        ] {
+            let got = out_path_with(&["diagnostics", "export", "--out", bad], profile, &resolve);
+            assert!(got.is_err(), "{bad:?} with {profile:?} became {got:?}");
+        }
+        let fail = |_: &Path| -> Result<PathBuf, String> { Err("simulated failure".into()) };
+        assert!(out_path_with(&["diagnostics", "export", "--out", "x.zip"], home, &fail).is_err());
+        let stays_relative = |p: &Path| -> Result<PathBuf, String> { Ok(p.to_path_buf()) };
+        assert!(out_path_with(&["diagnostics", "export", "--out", "x.zip"], home, &stays_relative).is_err());
     }
 
     #[test]
@@ -736,9 +916,15 @@ mod tests {
         let found = brain::trusted_bundled_python(&exe, true, &|_| true).unwrap();
         assert_eq!(found, Some(python.clone()));
         let expected_out = dir.join("relative.zip").to_string_lossy().into_owned();
-        let parsed = parse_with_cwd(&s(&["diagnostics", "export", "--out", "relative.zip"]), Some(&dir))
-            .unwrap()
-            .unwrap();
+        let base = dir.clone();
+        let resolve_from_base = move |p: &Path| -> Result<PathBuf, String> { Ok(base.join(p)) };
+        let parsed = parse_with_resolver(
+            &s(&["diagnostics", "export", "--out", "relative.zip"]),
+            None,
+            &resolve_from_base,
+        )
+        .unwrap()
+        .unwrap();
         let Agent::Diagnostics(args) = parsed else {
             panic!("expected diagnostics dispatch");
         };
