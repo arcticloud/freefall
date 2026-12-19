@@ -93,9 +93,6 @@ struct Recorder {
     /// (from 30 ms after it starts to 120 ms after its end) when set.
     chime_heard: Option<(std::time::Instant, std::time::Duration)>,
     chime_audible: bool,
-    /// A second own sound Heffy plays (a notification): the meter hears it
-    /// from a little after it starts to a little after its end (issue #12).
-    own_sound: Option<(std::time::Instant, std::time::Duration)>,
     /// The output meter's steady peak (S17); None: it cannot read.
     sound_peak: Option<f32>,
     /// How old the meter's latest reading is (the real meter polls every
@@ -130,7 +127,6 @@ impl Default for Recorder {
             chimes: 0,
             chime_heard: None,
             chime_audible: false,
-            own_sound: None,
             sound_peak: None,
             sound_age: std::time::Duration::ZERO,
             sound_starts: 0,
@@ -222,10 +218,12 @@ impl Speech for FakeSpeech {
         let len = std::time::Duration::from_millis(210);
         let mut r = self.0.borrow_mut();
         r.chimes += 1;
-        r.chime_heard = Some((std::time::Instant::now(), len));
         // 026-L2-own-audio (issue #12): as the real playback path does, the
-        // fake playback records the chime's span itself.
-        r.own_spans.register(std::time::Instant::now(), len);
+        // fake playback records the chime's span itself, from the moment it
+        // starts.
+        let start = std::time::Instant::now();
+        r.chime_heard = Some((start, len));
+        r.own_spans.register(start, len);
         len
     }
 }
@@ -240,18 +238,17 @@ impl super::wakesound::SoundMeter for FakeSound {
         self.0.borrow_mut().sound_stops += 1;
     }
     fn readings(&self, since: std::time::Instant) -> Option<Vec<(std::time::Instant, f32)>> {
-        let (peak, age, chime, own_sound) = {
+        let (peak, age, chime) = {
             let r = self.0.borrow();
-            (r.sound_peak?, r.sound_age, r.chime_heard.filter(|_| r.chime_audible), r.own_sound)
+            (r.sound_peak?, r.sound_age, r.chime_heard.filter(|_| r.chime_audible))
         };
         let ms = std::time::Duration::from_millis;
-        // Heffy's own chime (and any other sound it plays itself, issue #12)
-        // sounds on the meter from a little after it starts until a little
-        // after its last sample.
-        let loud = |w: Option<(std::time::Instant, std::time::Duration)>, t: std::time::Instant| {
-            w.is_some_and(|(c, len)| t >= c + ms(30) && t <= c + len + ms(120))
+        // Heffy's own chime sounds on the meter from a little after it starts
+        // until a little after its last sample.
+        let at = |t: std::time::Instant| match chime {
+            Some((c, len)) if t >= c + ms(30) && t <= c + len + ms(120) => peak.max(0.3),
+            _ => peak,
         };
-        let at = |t: std::time::Instant| if loud(chime, t) || loud(own_sound, t) { peak.max(0.3) } else { peak };
         let now = std::time::Instant::now();
         let to = now.checked_sub(age).unwrap_or(now);
         let mut out = Vec::new();
@@ -2836,7 +2833,13 @@ fn heffys_own_chime_is_not_counted_as_playing() {
         std::thread::sleep(std::time::Duration::from_millis(500));
         h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
         let sent = h.sent();
-        assert!(sent.contains(&Inbound::WakeSound(Sound::Silent)), "{sent:?}");
+        // The chime's peak is not other sound (it is Heffy's own, the
+        // playback path registered its span), but the meter mixes every
+        // output device: a peak inside the chime's span cannot be certified
+        // as silence either, so the verdict stays unknown (review finding 1).
+        assert!(sent.contains(&Inbound::WakeSound(Sound::Unknown)), "{sent:?}");
+        assert!(!sent.contains(&Inbound::WakeSound(Sound::Playing)));
+        assert!(!sent.contains(&Inbound::WakeSound(Sound::Silent)));
     }
     assert_eq!(h.rec.borrow().chimes, 2);
     // Music in the room: still playing, chime or not.
@@ -5665,49 +5668,241 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 }
 
 
-// ------------------------------------------------------------------ issue #12: one timeline of Heffy's own sounds
+
+// ------------------------------------------------------------------ issue #12 (fix round): one timeline of Heffy's own sounds
+//
+// The shared fakes above stay as they are; these cases need a meter that
+// hears a second sound Heffy plays itself (a notification), so the fixture
+// lives here. The fake speech is the shared one: its chime registers its
+// span the way the real render device does, and the timeline it exposes is
+// the same one the verdict asks.
+
+/// Windows where a sound Heffy plays itself is loud on the output meter.
+type OwnWindows = Rc<RefCell<Vec<(std::time::Instant, std::time::Duration)>>>;
+
+use super::wakesound::SoundMeter;
+
+/// The fake output meter plus those windows: like the real meter, it mixes
+/// every output device, so a sound Heffy plays itself is heard from a
+/// little after it starts until a little after its last sample.
+struct OwnMeter(Shared, OwnWindows);
+impl super::wakesound::SoundMeter for OwnMeter {
+    fn start(&mut self) -> Result<(), String> {
+        self.0.borrow_mut().sound_starts += 1;
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.0.borrow_mut().sound_stops += 1;
+    }
+    fn readings(&self, since: std::time::Instant) -> Option<Vec<(std::time::Instant, f32)>> {
+        let (peak, age, chime, own) = {
+            let r = self.0.borrow();
+            (r.sound_peak?, r.sound_age, r.chime_heard.filter(|_| r.chime_audible), self.1.borrow().clone())
+        };
+        let ms = std::time::Duration::from_millis;
+        let loud = |w: (std::time::Instant, std::time::Duration), t: std::time::Instant| {
+            t >= w.0 + ms(30) && t <= w.0 + w.1 + ms(120)
+        };
+        let at = |t: std::time::Instant| {
+            if chime.is_some_and(|w| loud(w, t)) || own.iter().any(|w| loud(*w, t)) {
+                peak.max(0.3)
+            } else {
+                peak
+            }
+        };
+        let now = std::time::Instant::now();
+        let to = now.checked_sub(age).unwrap_or(now);
+        let mut out = Vec::new();
+        let mut t = since;
+        while t <= to {
+            out.push((t, at(t)));
+            t += ms(25);
+        }
+        if out.last().is_none_or(|(t, _)| *t < to) {
+            out.push((to, at(to)));
+        }
+        Some(out)
+    }
+}
+
+/// A harness like `harness_at`, with the meter above: local to these cases.
+fn harness_at_own(dir: std::path::PathBuf, rec: Shared, own: OwnWindows) -> Harness {
+    let mic = FakeMic(rec.clone(), Arc::default());
+    let r2 = rec.clone();
+    let sessions: SessionFactory = Box::new(move |plan: SessionPlan, owner: Option<OwnerSource>| {
+        let (tx, inbound) = channel();
+        let (events, rx) = channel();
+        r2.borrow_mut()
+            .plans
+            .push((plan.cfg.extra_capabilities.clone(), plan.line_hook.is_some()));
+        r2.borrow_mut().drivers.push(Driver {
+            inbound,
+            events,
+            plan_mode: plan.cfg.mode.as_str().into(),
+            open_launch: plan.cfg.open_launch,
+            owner: owner.is_some(),
+            url: plan.url.clone(),
+        });
+        Ok(Box::new(FakeSession { tx, rx }) as Box<dyn SessionPort>)
+    });
+    let ports = Ports {
+        brain: Box::new(FakeBrain(rec.clone(), true)),
+        sessions,
+        mic: Box::new(mic.clone()),
+        speech: Box::new(FakeSpeech(rec.clone())),
+        sound: Box::new(OwnMeter(rec.clone(), own)),
+        desk: Box::new(FakeDesk(rec.clone())),
+        keys: Box::new(FakeKeys(rec.clone())),
+        cursor: Box::new(|| Some(Point { x: 10.0, y: 20.0 })),
+        clipboard: {
+            let r = rec.clone();
+            Box::new(move |t: &str| {
+                r.borrow_mut().copied.push(t.into());
+                Ok(())
+            })
+        },
+        microphones: Box::new(Vec::new),
+        speech_models: Box::new(FakeModels(rec.clone())),
+        connect: Box::new(FakeConnect(rec.clone())),
+        updates: Box::new(update_tests::FakeUpdates),
+        data_dir: dir.clone(),
+        local_dir: dir.join("local"),
+    };
+    let (atx, arx) = channel();
+    let (itx, irx) = channel();
+    let ctl = Controller::new(
+        Options {
+            trace: true,
+            ..Options::default()
+        },
+        ports,
+        arx,
+        Arc::new(|| {}),
+        (itx.clone(), irx),
+    );
+    Harness {
+        ctl,
+        rec,
+        mic,
+        actions: atx,
+        internal: itx,
+        local: dir.join("local"),
+        dir,
+    }
+}
+
+/// A controller over settings the app saved itself, with the own-sound
+/// meter; the windows cell comes back so the case can play its sounds.
+fn harness_with_own(settings: Settings) -> (Harness, OwnWindows) {
+    let dir = crate::settings::temp_dir("controller");
+    crate::settings::save_to(&dir, &settings).unwrap();
+    let rec: Shared = Rc::default();
+    rec.borrow_mut().safety = crate::seal::Stored::Found(crate::seal::Safety::of(&settings).to_json());
+    let own: OwnWindows = Rc::default();
+    (harness_at_own(dir, rec, own.clone()), own)
+}
+
+/// Connected, listening for the name, with the own-sound meter.
+fn listening_for_own(settings: Settings) -> (Harness, OwnWindows) {
+    let (mut h, own) = harness_with_own(settings);
+    h.ctl.start();
+    h.brain_ready();
+    h.event(SessionEvent::Connected(created()));
+    h.sent();
+    h.ctl.take_effects();
+    h.internal
+        .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+        .unwrap();
+    h.ctl.tick();
+    assert_eq!(h.sent(), vec![wake_start("Heffy")], "wake.start before any audio");
+    h.brain_listens("Heffy");
+    (h, own)
+}
 
 /// A sound Heffy plays itself that is not the chime (a notification) is not
-/// other sound either: the playback path registered its span in the speech
-/// port's own-audio timeline, the meter heard it, and the request still runs
-/// without a question. Music without a span in the timeline is playing.
+/// other sound either: the playback path registered its span on the speech
+/// port's own-audio timeline, the meter heard it, and the request still
+/// runs without a question. The same readings with an empty timeline are
+/// playing, so the meter really heard the own sound.
 #[test]
 fn a_notification_sound_heffy_plays_itself_is_not_other_sound_either() {
     use heffy_client_core::protocol::Sound;
-    let mut h = Harness::listening_for_name(wake_on());
+    let s = Settings { wake_chime: false, ..wake_on() };
+    let (mut h, own) = listening_for_own(s);
     h.rec.borrow_mut().sound_peak = Some(0.0);
-    // The notification played just before the request: its span is in the
-    // timeline and the meter hears it.
-    let (len, at) = (std::time::Duration::from_millis(300), std::time::Instant::now());
+    // The notification played just before the request: 300 ms of synthetic
+    // PCM at the 24 kHz render rate, its span registered by the playback
+    // path's own calculation (samples / sample rate, plus the device tail).
+    let pcm = vec![0i16; 24_000 * 3 / 10];
+    let len = std::time::Duration::from_secs_f64(pcm.len() as f64 / 24_000.0);
+    assert_eq!(len, std::time::Duration::from_millis(300));
+    let at = std::time::Instant::now()
+        .checked_sub(std::time::Duration::from_millis(400))
+        .expect("the recent past");
     h.rec.borrow().own_spans.register(at, len);
-    h.rec.borrow_mut().own_sound = Some((at, len));
+    let (sp_start, sp_end) = h.rec.borrow().own_spans.spans()[0];
+    assert_eq!((sp_start, sp_end), (at, at + len + crate::audio::own_spans::DEVICE_TAIL));
+    // The meter heard it: its readings are loud inside the span.
+    own.borrow_mut().push((at, len));
+    let from = std::time::Instant::now().checked_sub(super::wakesound::LOOKBACK).expect("the lookback");
+    let readings = OwnMeter(h.rec.clone(), own.clone()).readings(from).expect("readings");
+    assert!(
+        readings.iter().any(|(t, p)| *p >= 0.3 && *t >= sp_start && *t <= sp_end),
+        "the meter must hear the own sound inside its span"
+    );
+    // A masked peak is not other sound — and never silence: the meter mixes
+    // every output device, a peak inside the span can be outside music.
     let sent = h.hear_request();
-    assert!(sent.contains(&Inbound::WakeSound(Sound::Silent)), "{sent:?}");
-    // Music (no span in the timeline, loud everywhere) is still playing.
+    assert!(sent.contains(&Inbound::WakeSound(Sound::Unknown)), "{sent:?}");
+    assert!(!sent.contains(&Inbound::WakeSound(Sound::Playing)));
+    assert!(!sent.contains(&Inbound::WakeSound(Sound::Silent)));
+    // The same readings with an empty timeline: the peak is other sound.
     h.rec.borrow_mut().own_spans = Arc::new(crate::audio::OwnSpans::new());
-    h.rec.borrow_mut().own_sound = None;
-    h.rec.borrow_mut().sound_peak = Some(0.3);
-    assert!(h.hear_request().contains(&Inbound::WakeSound(Sound::Playing)), "music is still playing");
+    assert_eq!(
+        super::wakesound::verdict(Some(&readings), from, std::time::Instant::now(), &[], &crate::audio::OwnSpans::new()),
+        Sound::Playing,
+        "same readings, empty timeline: playing"
+    );
 }
 
 /// The chime and a notification right behind it: two own sounds in a row in
-/// the lookback are both left out, and the request still runs hands-free.
+/// the lookback are both left out — not other sound, and never certified as
+/// silence — and the request still runs hands-free.
 #[test]
 fn the_chime_and_a_sound_right_behind_it_are_both_left_out() {
     use heffy_client_core::protocol::Sound;
-    let mut h = Harness::listening_for_name(wake_on());
+    let (mut h, own) = listening_for_own(wake_on());
     h.rec.borrow_mut().sound_peak = Some(0.0);
     h.rec.borrow_mut().chime_audible = true;
-    // Two own sounds in a row: the chime and a notification right behind it.
-    // Both spans are in the timeline, the meter hears both.
-    let chime = std::time::Duration::from_millis(210);
-    let tail = crate::audio::own_spans::DEVICE_TAIL;
-    let own = h.rec.borrow().own_spans.clone();
-    let at = std::time::Instant::now();
-    own.register(at, chime);
-    own.register(at + chime + tail, std::time::Duration::from_millis(300));
-    h.rec.borrow_mut().own_sound = Some((at + chime + tail, std::time::Duration::from_millis(300)));
-    let sent = h.hear_request();
-    assert!(sent.contains(&Inbound::WakeSound(Sound::Silent)), "{sent:?}");
-    assert_eq!(h.rec.borrow().chimes, 1);
+    // The name: the chime plays, and its span is registered by the playback
+    // path itself, as the real render device does.
+    h.event(SessionEvent::WakeDetected(WakeDetected { word: "Heffy".into(), at: 1.0 }));
+    h.sent();
+    let (c_at, c_len) = h.rec.borrow().chime_heard.expect("the chime played");
+    let spans = h.rec.borrow().own_spans.spans();
+    assert_eq!(spans.len(), 1, "the chime's span is on the timeline");
+    assert_eq!(spans[0], (c_at, c_at + c_len + crate::audio::own_spans::DEVICE_TAIL));
+    // A notification right behind the chime's tail, registered the same way
+    // (300 ms of synthetic PCM at the 24 kHz render rate).
+    let pcm = vec![0i16; 24_000 * 3 / 10];
+    let len = std::time::Duration::from_secs_f64(pcm.len() as f64 / 24_000.0);
+    let at = c_at + c_len + crate::audio::own_spans::DEVICE_TAIL;
+    h.rec.borrow().own_spans.register(at, len);
+    own.borrow_mut().push((at, len));
+    // Give the meter time to hear both sounds, then the request ends.
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
+    let sent = h.sent();
+    assert!(sent.contains(&Inbound::WakeSound(Sound::Unknown)), "{sent:?}");
+    assert!(!sent.contains(&Inbound::WakeSound(Sound::Playing)));
+    assert!(!sent.contains(&Inbound::WakeSound(Sound::Silent)));
+    // The same readings with an empty timeline: the peaks are other sound.
+    h.rec.borrow_mut().own_spans = Arc::new(crate::audio::OwnSpans::new());
+    let from = std::time::Instant::now().checked_sub(super::wakesound::LOOKBACK).expect("the lookback");
+    let readings = OwnMeter(h.rec.clone(), own.clone()).readings(from).expect("readings");
+    assert_eq!(
+        super::wakesound::verdict(Some(&readings), from, std::time::Instant::now(), &[], &crate::audio::OwnSpans::new()),
+        Sound::Playing,
+        "same readings, empty timeline: playing"
+    );
 }

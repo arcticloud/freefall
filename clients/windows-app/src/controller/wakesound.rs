@@ -39,16 +39,23 @@ pub type Muted = [(Instant, Option<Instant>)];
 
 /// The verdict over `[from, to]`. `muted` spans are when the microphone was
 /// muted for Heffy's own voice; `own` is the timeline of sounds Heffy plays
-/// itself (`audio::own_spans`): a reading inside either is not other sound
-/// on this computer, but is still a real reading for the coverage check.
+/// itself (`audio::own_spans`). A reading inside an own span is not other
+/// sound on this computer — but it is never silence either: the output
+/// meter mixes every output device, so a peak there can be outside music
+/// the chime happens to overlap. A masked peak keeps the verdict from
+/// saying `Playing`, and it also withholds `Silent` (nothing can be
+/// certified while the meter could have been hearing outside sound).
 pub fn verdict(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant, muted: &Muted, own: &OwnSpans) -> Sound {
     let Some(all) = readings else { return Sound::Unknown };
-    let heard = |t: Instant| {
-        !muted.iter().any(|(a, b)| t >= *a && b.is_none_or(|b| t <= b)) && !own.is_heffy_own_span(t, t)
-    };
+    let unmuted = |t: Instant| !muted.iter().any(|(a, b)| t >= *a && b.is_none_or(|b| t <= b));
     let inside: Vec<(Instant, f32)> = all.iter().copied().filter(|(t, _)| *t >= from && *t <= to).collect();
-    if inside.iter().any(|(t, p)| heard(*t) && (PLAYING_PEAK..=1.0).contains(p)) {
-        return Sound::Playing;
+    let mut own_peak = false;
+    for (t, p) in &inside {
+        if own.is_heffy_own_span(*t, *t) {
+            own_peak |= (PLAYING_PEAK..=1.0).contains(p);
+        } else if unmuted(*t) && (PLAYING_PEAK..=1.0).contains(p) {
+            return Sound::Playing;
+        }
     }
     // Windows reports peaks in [0, 1]. A failed sample or a change of
     // endpoints is explicit, even if the next poll succeeds within MAX_GAP.
@@ -61,7 +68,11 @@ pub fn verdict(readings: Option<&[(Instant, f32)]>, from: Instant, to: Instant, 
     let covered = first.0.saturating_duration_since(from) <= MAX_GAP
         && to.saturating_duration_since(last.0) <= MAX_GAP
         && inside.windows(2).all(|w| w[1].0.saturating_duration_since(w[0].0) <= MAX_GAP);
-    if covered { Sound::Silent } else { Sound::Unknown }
+    if covered && !own_peak {
+        Sound::Silent
+    } else {
+        Sound::Unknown
+    }
 }
 
 /// The latest actual meter reading inside `[from, to]`. This is the real
@@ -241,10 +252,13 @@ mod tests {
 
     // ----- issue #12: one timeline of Heffy's own sounds --------------------
 
-    /// wake → chime → request, no other sound: the chime on the meter is
-    /// Heffy's own, the request is silent.
+    /// wake → chime → request: the chime the meter hears is Heffy's own, so
+    /// it is not other sound — and it is never a silence certificate either,
+    /// because the meter mixes every output device: a peak inside the
+    /// chime's span can be outside music. The same readings without the
+    /// timeline are playing.
     #[test]
-    fn wake_chime_and_request_with_no_other_sound_is_silent() {
+    fn the_chime_heard_on_the_meter_is_not_other_sound_and_never_a_silence_certificate() {
         let t0 = Instant::now();
         let to = t0 + Duration::from_secs(4);
         // The chime sounds from 0.5 s in, 210 ms of samples (the real chime).
@@ -253,9 +267,34 @@ mod tests {
         for x in &mut r[20..35] {
             x.1 = 0.3; // the chime on the meter: 0.5 s to 0.85 s
         }
-        assert_eq!(verdict(Some(&r), t0, to, &[], &chime), Sound::Silent);
-        // Without the timeline the same meter would say playing.
+        assert_eq!(verdict(Some(&r), t0, to, &[], &chime), Sound::Unknown);
+        assert_ne!(verdict(Some(&r), t0, to, &[], &chime), Sound::Playing);
+        // Without the timeline the same meter says playing.
         assert_eq!(verdict(Some(&r), t0, to, &[], &no_own()), Sound::Playing);
+    }
+
+    /// Finding 1 regression: a peak from outside sound that happens to
+    /// overlap one of Heffy's own spans can never be certified as silence —
+    /// the verdict says unknown, never silent, and never playing (the own
+    /// span cannot be pinned on the meter alone).
+    #[test]
+    fn an_external_peak_overlapping_an_own_span_is_never_certified_silent() {
+        let t0 = Instant::now();
+        let to = t0 + Duration::from_secs(4);
+        // The chime's span, 0.5 s to 0.86 s with the tail.
+        let own = chime(Duration::from_millis(210), t0 + Duration::from_millis(500));
+        let mut r = steady(t0, 4.0, 0.0);
+        for x in &mut r[22..34] {
+            x.1 = 0.4; // the only loud readings sit inside the own span
+        }
+        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Unknown, "never silent");
+        // With nothing of Heffy's own on the timeline the peak is playing.
+        assert_eq!(verdict(Some(&r), t0, to, &[], &no_own()), Sound::Playing);
+        // The moment the outside peak outlasts the span, it is playing.
+        for x in &mut r[34..36] {
+            x.1 = 0.4; // past the span's end
+        }
+        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Playing);
     }
 
     /// Real music during the request is playing, own sound or not: only the
@@ -275,7 +314,9 @@ mod tests {
         assert_eq!(verdict(Some(&r), t0, to, &[], &chime), Sound::Playing);
     }
 
-    /// Two own sounds that overlap: the whole covered time is excluded.
+    /// Two own sounds that overlap: their peaks are not other sound, and
+    /// they are not silence either (a peak under them can be outside
+    /// music); music after both spans is playing.
     #[test]
     fn two_overlapping_own_sounds_exclude_the_whole_covered_time() {
         let t0 = Instant::now();
@@ -285,14 +326,16 @@ mod tests {
         own.register(t0 + Duration::from_millis(800), Duration::from_millis(300)); // to +1250 ms
         let mut r = steady(t0, 4.0, 0.0);
         for x in &mut r[20..50] {
-            x.1 = 0.3; // loud from 0.5 s to 1.25 s
+            x.1 = 0.3; // loud from 0.5 s to 1.25 s, all inside the spans
         }
-        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Silent);
+        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Unknown);
         r[60].1 = 0.3; // music after both spans
         assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Playing);
     }
 
-    /// Two own sounds right after one another: no seam between them counts.
+    /// Two own sounds right after one another: a peak at their seam is
+    /// inside both spans, counts neither as other sound nor as silence, and
+    /// a peak in a real gap between two spans is other sound.
     #[test]
     fn adjacent_own_sounds_leave_no_seam_between_them() {
         let t0 = Instant::now();
@@ -301,10 +344,16 @@ mod tests {
         own.register(t0 + Duration::from_millis(500), Duration::from_millis(210)); // ends +860 ms
         own.register(t0 + Duration::from_millis(860), Duration::from_millis(300)); // to +1310 ms
         let mut r = steady(t0, 4.0, 0.0);
-        for x in &mut r[20..53] {
-            x.1 = 0.3; // loud from 0.5 s to 1.3 s
+        // Loud only at the seam, 0.85 s to 0.87 s: inside both spans.
+        for x in &mut r[34..36] {
+            x.1 = 0.3;
         }
-        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Silent);
+        assert_eq!(verdict(Some(&r), t0, to, &[], &own), Sound::Unknown);
+        // A gap between the spans makes the same peak other sound.
+        let gapped = OwnSpans::new();
+        gapped.register(t0 + Duration::from_millis(500), Duration::from_millis(210)); // ends +860 ms
+        gapped.register(t0 + Duration::from_millis(900), Duration::from_millis(300));
+        assert_eq!(verdict(Some(&r), t0, to, &[], &gapped), Sound::Playing, "a gap is other sound");
     }
 
     /// Music that starts inside the chime's device tail still counts as
@@ -320,12 +369,13 @@ mod tests {
             x.1 = 0.4; // music starts inside the tail, 0.825 s on, and keeps going
         }
         assert_eq!(verdict(Some(&r), t0, to, &[], &chime), Sound::Playing);
-        // The readings inside the tail alone would not count.
+        // The readings inside the tail alone count neither as other sound
+        // nor as silence: they are masked, so the verdict stays unknown.
         let mut only_tail = steady(t0, 4.0, 0.0);
         for x in &mut only_tail[32..34] {
             x.1 = 0.4; // 0.8 s to 0.85 s: inside the tail
         }
-        assert_eq!(verdict(Some(&only_tail), t0, to, &[], &chime), Sound::Silent);
+        assert_eq!(verdict(Some(&only_tail), t0, to, &[], &chime), Sound::Unknown, "never silent");
     }
 
     /// A reading inside an own span still certifies coverage: the meter did
