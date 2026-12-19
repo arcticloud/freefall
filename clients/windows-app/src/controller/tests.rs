@@ -409,6 +409,7 @@ fn created() -> SessionCreated {
         voice_local: None,
         owner_proof: None,
         local_routines: None,
+        stt: None,
     }
 }
 

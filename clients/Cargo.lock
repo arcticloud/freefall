@@ -494,6 +494,7 @@ dependencies = [
 name = "heffy-client-core"
 version = "0.2.4"
 dependencies = [
+ "getrandom",
  "heffy-protocol",
  "serde",
  "serde_json",

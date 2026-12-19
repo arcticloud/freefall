@@ -1,5 +1,8 @@
 """~/.heffy holds the brain's control socket, so it must stay private (0700)."""
 
+import ntpath
+import sys
+
 import pytest
 
 from heffy.server import socket_path
@@ -13,6 +16,7 @@ def mode(path):
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     return tmp_path
 
 

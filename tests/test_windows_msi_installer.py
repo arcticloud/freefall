@@ -14,9 +14,14 @@ running (check-msi.ps1). These tests read the files; the MSI is built
 and installed on Windows in CI.
 """
 
+import os
 import re
+import subprocess
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "clients/windows/packaging"
@@ -591,6 +596,99 @@ def test_on_device_speech_ships_with_its_cpp_runtime():
     check = (PKG / "speech-check.py").read_text(encoding="utf-8")
     assert "import onnxruntime" in check and "import onnx_asr" in check and "import numpy" in check
     assert '"msvcp140.dll", "msvcp140_1.dll"' in check
+
+
+_FAKE_CLIENT = r"""@echo off
+setlocal
+set /a n=0
+if exist "%~dp0count.txt" set /p n=<"%~dp0count.txt"
+set /a n+=1
+>"%~dp0count.txt" echo %n%
+set "c="
+if exist "%~dp0code%n%.txt" set /p c=<"%~dp0code%n%.txt"
+if not defined c set /p c=<"%~dp0default.txt"
+exit /b %c%
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs the launcher in cmd.exe")
+def test_the_launcher_stops_when_the_client_fails_and_never_says_ready(tmp_path):
+    """A missing client, exit 2 or a negative code (Windows could not load or
+    stopped it) used to start the brain and print ready, or wait out every
+    probe; a missing brain file did too. The launcher runs in cmd.exe from a
+    folder with spaces, parentheses and &, with a .cmd stand-in for the client
+    (called with call) that exits with the codes given, and the brain start
+    and task prompt replaced, so nothing waits, opens or listens."""
+    script = START.replace(r"bin\heffy-windows.exe", r"bin\heffy-windows.cmd")
+    script = script.replace('"%CLIENT%" --fake', 'call "%CLIENT%" --fake')
+    script = script.replace('start "Heffy brain" /min "%HERE%', 'call "%HERE%')
+    script = script.replace('set /p "TASK=What should Heffy do? "', "echo TASK-PROMPT& exit /b 0")
+    # The owner token comes from the bundled Python; the stand-in prints a fixed one.
+    token_call = 'call "%MISSING%" -I -B -c "import secrets; print(secrets.token_hex(32))"'
+    assert token_call in script
+    script = script.replace(token_call, "echo 0000000000000000000000000000000000000000000000000000000000000000")
+    assert script.count('call "%CLIENT%" --fake') == 2 and "TASK-PROMPT" in script and 'start "' not in script
+
+    def run(codes, default=0, *, client=True, brain=True, python=True, env=None):
+        here = tmp_path / f"case {len(list(tmp_path.iterdir()))}" / "Free fall (x86) & co"
+        (here / "bin").mkdir(parents=True)
+        (here / "heffy.cmd").write_text(script, encoding="ascii")
+        if client:
+            (here / "bin/heffy-windows.cmd").write_text(_FAKE_CLIENT, encoding="ascii")
+        for i, code in enumerate(codes, 1):
+            (here / f"bin/code{i}.txt").write_text(f"{code}\n", encoding="ascii")
+        (here / "bin/default.txt").write_text(f"{default}\n", encoding="ascii")
+        if brain:
+            # The brain records the owner token it was started with.
+            brain_cmd = '@echo off\n>"%~dp0started.txt" echo %HEFFY_OWNER_TOKEN% %HEFFY_OWNER_BRAIN%\n'
+            (here / "heffy-brain.cmd").write_text(brain_cmd, encoding="ascii")
+        if python:
+            (here / "brain/python").mkdir(parents=True)
+            (here / "brain/python/python.exe").write_bytes(b"MZ")
+        # stdin from nul: timeout and pause return at once.
+        done = subprocess.run(
+            ["cmd.exe", "/d", "/c", "call", str(here / "heffy.cmd")],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=None if env is None else {**os.environ, **env},
+        )
+        count = here / "bin/count.txt"
+        probes = int(count.read_text().strip()) if count.exists() else 0
+        started = here / "started.txt"
+        if started.exists():
+            assert started.read_text().split() == ["0" * 64, "ws://127.0.0.1:8765/v1/session"]
+        return done.returncode, done.stdout, probes, started.exists()
+
+    def stopped(result, *named):
+        code, out, _, started = result
+        assert code == 1 and "Heffy is ready" not in out and "TASK-PROMPT" not in out and not started, out
+        for text in named:
+            assert text in out, (text, out)
+
+    client = "Free fall (x86) & co\\bin\\heffy-windows.cmd"
+    stopped(run([], client=False), "client is missing", client)
+    stopped(run([2]), "code 2:", client)
+    stopped(run([-1073741515]), "code -1073741515:", client)
+    # Another Heffy's brain answers and serves only its own Heffy (exit 3):
+    # say so at once instead of starting a brain that cannot get the port.
+    stopped(run([3]), "Heffy is already running", '"Heffy brain" window')
+    # An ERRORLEVEL variable in the environment must not stand in for the code.
+    stopped(run([2], env={"ERRORLEVEL": "0"}), "code 2:", client)
+    # A token left in the environment is cleared: only the fresh one reaches the brain.
+    code, _, _, started = run([1, 0], env={"HEFFY_OWNER_TOKEN": "stale" * 8})
+    assert code == 0 and started
+    stopped(run([1], brain=False), "Free fall (x86) & co\\heffy-brain.cmd")
+    stopped(run([1], python=False), "Free fall (x86) & co\\brain\\python\\python.exe")
+    # Unchanged: a brain that answers is reused without its files; one that
+    # starts is waited for, through a crash on a retry; 61 probes then stop.
+    code, out, probes, started = run([0], brain=False, python=False)
+    assert code == 0 and "Heffy is ready" in out and "TASK-PROMPT" in out and probes == 1 and not started
+    code, out, probes, started = run([1, -1073741819])
+    assert code == 0 and "Heffy is ready" in out and probes == 3 and started
+    code, out, probes, started = run([], default=1)
+    assert code == 1 and "within a minute" in out and "Heffy is ready" not in out and probes == 61 and started
 
 
 def test_ci_and_release_install_check_and_remove_the_msi():
