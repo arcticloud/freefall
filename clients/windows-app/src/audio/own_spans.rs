@@ -5,9 +5,10 @@
 //! `wakesound::verdict` asks [`is_heffy_own_span`]: sound Heffy hears from
 //! itself is not "this computer was playing sound". The spans live on the
 //! same clock as the capture timestamps and the output meter readings
-//! (`std::time::Instant`; WASAPI device positions arrive as raw QPC ticks
-//! and are converted with [`qpc_to_100ns`] and [`DeviceClock`]). Spans are
-//! dropped after 60 s. Pure logic, no Windows calls on the tested path.
+//! (`std::time::Instant`; WASAPI device positions arrive on the 100 ns
+//! scale and map through [`DeviceClock`], raw QPC ticks convert with
+//! [`qpc_to_100ns`]). Spans are dropped after 60 s. Pure logic, no Windows
+//! calls on the tested path.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -46,15 +47,39 @@ impl OwnSpans {
     /// Records one sound Heffy plays: `duration` of real playback samples
     /// starting at `start` (samples / sample rate), plus the device tail.
     /// Old spans are dropped here, so a stream that only records stays
-    /// bounded.
+    /// bounded. The keep window runs from the clock's now, not from the new
+    /// span's end: a span scheduled for the future must not expire what
+    /// sounded before it.
     pub fn register(&self, start: Instant, duration: Duration) {
-        let end = start
-            .checked_add(duration)
-            .and_then(|t| t.checked_add(DEVICE_TAIL))
-            .unwrap_or_else(Instant::now);
+        let end = span_end(start, duration);
         let mut s = lock(&self.spans);
-        prune(&mut s, end);
+        prune(&mut s, Instant::now());
         s.push(Span { start, end });
+    }
+
+    /// The device stopped (a flush reset or its teardown) and had reached
+    /// `played_to`: the frames of `marks` (the spans this device registered)
+    /// that it never played are cut out, the ones it did play keep the tail
+    /// of what sounded. `played_to` None: the device position could not be
+    /// read, so nothing is trimmed — an unplayed span never becomes silence
+    /// (readings inside it degrade the verdict to unknown, not to silent).
+    pub fn trim(&self, marks: &[(Instant, Instant)], played_to: Option<Instant>) {
+        let Some(played_to) = played_to else { return };
+        let limit = played_to.checked_add(DEVICE_TAIL);
+        let mut s = lock(&self.spans);
+        s.retain_mut(|sp| {
+            if !marks.iter().any(|(a, b)| *a == sp.start && *b == sp.end) {
+                return true; // another stream's span: not this device's to cut
+            }
+            if sp.start >= played_to {
+                return false; // queued behind the position: never sounded
+            }
+            match limit {
+                Some(l) if sp.end > l => sp.end = l, // cut into the tail
+                _ => {}
+            }
+            true
+        });
     }
 
     /// Does any sound Heffy plays itself overlap `[t_start, t_end]`?
@@ -91,6 +116,20 @@ pub fn trusted(t: Option<Instant>, now: Instant) -> Option<Instant> {
     }
 }
 
+/// The end of a registered span: the samples plus the device tail.
+pub fn span_end(start: Instant, duration: Duration) -> Instant {
+    start
+        .checked_add(duration)
+        .and_then(|t| t.checked_add(DEVICE_TAIL))
+        .unwrap_or_else(Instant::now)
+}
+
+/// Cuts what a device that just stopped never played out of the global
+/// timeline (see [`OwnSpans::trim`]).
+pub fn trim(marks: &[(Instant, Instant)], played_to: Option<Instant>) {
+    global().trim(marks, played_to)
+}
+
 /// The registry every sound Heffy plays records itself into.
 static GLOBAL: OnceLock<Arc<OwnSpans>> = OnceLock::new();
 
@@ -107,6 +146,14 @@ pub fn register(start: Instant, duration: Duration) {
 /// Asks the global registry: does any sound Heffy plays overlap the span?
 pub fn is_heffy_own_span(t_start: Instant, t_end: Instant) -> bool {
     global().is_heffy_own_span(t_start, t_end)
+}
+
+/// The moment a batch the device just accepted starts sounding: the device
+/// was still playing `queued` frames ahead of it when the batch was handed
+/// over (`GetCurrentPadding` at the top of the write), so the batch begins
+/// after those, at the device's own frame rate.
+pub fn starts_after_queued(handover: Instant, queued: u32, rate: u32) -> Instant {
+    handover + Duration::from_secs_f64(f64::from(queued) / f64::from(rate.max(1)))
 }
 
 /// Raw QPC ticks on the shared 100 ns scale. `QueryPerformanceFrequency`
@@ -131,7 +178,10 @@ pub fn qpc_to_100ns(raw_qpc: i64, freq: i64) -> Option<i64> {
 /// The render device's clock on the shared `Instant` scale: a base pair
 /// (an `Instant` and its 100 ns value) and the QPC frequency. This is the
 /// same clock the capture side maps WASAPI positions onto, so a span
-/// recorded here lines up with the output meter readings.
+/// recorded here lines up with the output meter readings. WASAPI's
+/// `IAudioClock::GetPosition` reports both its device position and its
+/// timestamp in 100 ns units: [`DeviceClock::instant_at_100ns`] maps them
+/// directly, without a second conversion through the QPC frequency.
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceClock {
     base: Instant,
@@ -271,6 +321,92 @@ mod tests {
         assert_eq!(trusted(Some(now - TRUSTED - ms(1)), now), None);
         assert_eq!(trusted(Some(now + TRUSTED + ms(1)), now), None);
         assert_eq!(trusted(None, now), None);
+    }
+
+    #[test]
+    fn the_render_device_position_maps_at_a_two_mhz_clock() {
+        // WASAPI's GetPosition already reports its timestamp on the 100 ns
+        // scale: no second conversion with the QPC frequency may be applied
+        // (at 2 MHz it would misplace the span five times over).
+        let base = Instant::now();
+        let c = DeviceClock::from_parts(base, 1_000_000_000, 2_000_000);
+        assert_eq!(c.instant_at_100ns(1_000_000_000), Some(base));
+        assert_eq!(c.instant_at_100ns(1_002_000_000), Some(base + ms(200)));
+        assert_eq!(c.instant_at_100ns(999_000_000), Some(base - ms(100)));
+        assert_eq!(c.instant_at_100ns(0), None);
+        // A trusted position, as the render path uses it.
+        assert_eq!(trusted(c.instant_at_100ns(1_002_000_000), base), Some(base + ms(200)));
+    }
+
+    #[test]
+    fn a_batch_queued_behind_other_frames_starts_after_them() {
+        // The clock timestamps the sample the device is playing now; the
+        // batch just written goes after the frames still queued ahead of it
+        // (GetCurrentPadding), so its span starts there and its full length
+        // plus the tail ends after every sample of it.
+        let t0 = Instant::now();
+        let rate = 48_000u32;
+        let queued = 96u32; // 2 ms of a previous batch still to play
+        // The new batch: 0.5 s of synthetic PCM at the device rate.
+        let frames = (rate as u64 / 2) as u32;
+        let dur = Duration::from_secs_f64(f64::from(frames) / f64::from(rate));
+        assert_eq!(dur, ms(500));
+        let start = starts_after_queued(t0, queued, rate);
+        assert_eq!(start, t0 + ms(2));
+        let r = OwnSpans::new();
+        r.register(start, dur);
+        let (s, e) = r.spans()[0];
+        assert_eq!((s, e), (start, start + dur + DEVICE_TAIL), "the full tail is covered");
+        // Sounding through the last sample and its tail, quiet after.
+        assert!(r.is_heffy_own_span(start + dur - ms(1), start + dur - ms(1)));
+        assert!(r.is_heffy_own_span(e, e));
+        assert!(!r.is_heffy_own_span(e + ms(1), e + ms(1)));
+    }
+
+    #[test]
+    fn a_device_that_stops_cuts_what_it_never_played() {
+        let t0 = Instant::now();
+        let r = OwnSpans::new();
+        // One span played halfway, one queued behind it that never sounded.
+        r.register(t0, ms(400)); // [t0, t0+550ms]
+        r.register(t0 + ms(550), ms(400)); // [t0+550, t0+1.1s]
+        let marks = r.spans();
+        assert_eq!(marks.len(), 2);
+        // The device stopped at t0+200 ms: the first span is cut into its
+        // played part plus the tail, the second never sounded and is gone.
+        r.trim(&marks, Some(t0 + ms(200)));
+        assert_eq!(r.spans(), vec![(t0, t0 + ms(200) + DEVICE_TAIL)]);
+        // A span that stopped exactly as it ended keeps its own tail.
+        r.register(t0 + Duration::from_secs(2), ms(400));
+        let marks2 = r.spans();
+        let (s2, _) = marks2[1];
+        r.trim(&marks2, Some(s2 + ms(400)));
+        assert_eq!(r.spans()[1], (s2, s2 + ms(400) + DEVICE_TAIL));
+        // A span from another stream is never this device's to cut.
+        let other = OwnSpans::new();
+        other.register(t0 + Duration::from_secs(5), ms(400));
+        other.trim(&[], Some(t0 + Duration::from_secs(6)));
+        assert_eq!(other.spans().len(), 1, "no marks: nothing is trimmed");
+        // Without a readable position nothing is trimmed: an unplayed span
+        // can only degrade a verdict to unknown, never certify silence.
+        let with_pos = OwnSpans::new();
+        with_pos.register(t0 + Duration::from_secs(7), ms(400));
+        with_pos.trim(&with_pos.spans(), None);
+        assert_eq!(with_pos.spans().len(), 1);
+    }
+
+    #[test]
+    fn a_future_span_does_not_expire_what_came_before_it() {
+        let t0 = Instant::now();
+        let r = OwnSpans::new();
+        // A sound that just ended ...
+        r.register(t0, ms(10));
+        assert_eq!(r.spans().len(), 1);
+        // ... then a long one scheduled minutes ahead: pruning runs against
+        // the clock's now, not against the future span's end.
+        r.register(t0 + Duration::from_secs(240), Duration::from_secs(60));
+        assert_eq!(r.spans().len(), 2, "the past span survives a future registration");
+        assert!(r.is_heffy_own_span(t0 + ms(5), t0 + ms(5)));
     }
 
     #[test]
