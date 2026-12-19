@@ -10,7 +10,11 @@ is cut at the hard cap; the filler list is read from its UTF-8 data file.
 
 import asyncio
 import json
+import math
+import struct
 from types import SimpleNamespace
+
+import pytest
 
 from heffy.audio import wake
 from heffy.server import session as session_mod
@@ -107,14 +111,13 @@ def test_a_name_only_transcript_keeps_listening_for_the_real_request(monkeypatch
         await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)  # just the name, transcribed
         await quiesce()
         assert started == [] and len(stt.calls) == 1, "nothing was sent for the name alone"
-        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": True}], "the first round ended as heard"
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [], "not a real request: no terminal event yet"
         assert s.wake_request is not None, "the recording is open again"
         # The real request follows in the same detection.
         await feed(s, [SPEECH] * 20 + [QUIET] * 65, clock)
         await quiesce()
         assert started == ["open notepad"]
-        # The client learns of the recording once: the first round already
-        # ended it (its fresh frame and sound report belong to it).
+        # The client learns of the recording once, when the real request was heard.
         assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": True}]
         assert s.wake_request is None
 
@@ -134,6 +137,7 @@ def test_okay_then_a_pause_then_open_notepad_is_one_task(monkeypatch):
         assert started == [] and not stops, "a filler alone is not a task"
         assert len(stt.calls) == 1
         assert [k for k, _ in ws.kinds() if k == "error"] == []
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [], "no terminal event for a filler"
         # A one second pause follows: still listening, not a task.
         await feed(s, [QUIET] * 50, clock)
         await quiesce()
@@ -289,5 +293,231 @@ def test_filler_rounds_end_after_the_cap_and_the_name_listens_again(monkeypatch)
         await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
         await quiesce()
         assert stt.calls, "still transcribing"
+
+    asyncio.run(run())
+
+
+# --------------------------------------------------- fix round 1: Sol's review findings
+
+def _chime_pcm() -> bytes:
+    """The client's wake chime (clients/windows-app/src/audio/tts.rs chime_samples):
+    two notes, 90 ms + 120 ms, 24 kHz mono PCM16."""
+    out = bytearray()
+    for freq, ms in ((659.25, 90.0), (880.0, 120.0)):
+        n = int(RATE * ms / 1000.0)
+        edge = int(RATE * 0.012)
+        for i in range(n):
+            env = min(1.0, min(i, n - 1 - i) / edge)
+            out += struct.pack("<h", int(math.sin(math.tau * freq * i / RATE) * env * 3200.0))
+    return bytes(out)
+
+
+def _mixed_chime_and_speech() -> bytes:
+    chime = _chime_pcm()
+    n = len(chime)
+    speech = (SPEECH * (n // len(SPEECH) + 1))[:n]
+    ch = struct.unpack(f"<{n // 2}h", chime)
+    sp = struct.unpack(f"<{n // 2}h", speech)
+    out = bytearray()
+    for i in range(len(ch)):
+        v = ch[i] + sp[i]
+        out += struct.pack("<h", max(-32768, min(32767, v)))
+    return bytes(out)
+
+
+def test_a_real_request_after_a_filler_binds_the_frame_and_sound_to_it(monkeypatch):
+    """Finding 1: the filler's completion sends no wake.ended, so the real
+    request gets its own fresh frame and sound verdict, not the filler's."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, ["Okay.", "open notepad"])
+        monkeypatch.setattr(s.clock, "now", lambda: clock[0])
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)  # "Okay."
+        filler_done = clock[0]
+        await quiesce()
+        assert len(stt.calls) == 1 and started == []
+        assert [k for k, _ in ws.kinds() if k == "wake.ended"] == []
+        assert s.wake_heard_t is None, "the filler did not set the fresh-frame time"
+        await feed(s, [SPEECH] * 20 + [QUIET] * 65, clock)  # "open notepad"
+        await quiesce()
+        assert started == ["open notepad"]
+        ended = [d for k, d in ws.kinds() if k == "wake.ended"]
+        assert ended == [{"heard": True}], "one terminal event, for the real request"
+        assert s.wake_heard_t is not None and s.wake_heard_t > filler_done
+        assert s.wake_heard_t == clock[0]
+
+    asyncio.run(run())
+
+
+def test_a_command_spoken_while_the_filler_transcript_is_pending_is_not_lost(monkeypatch):
+    """Finding 2: the words said while the filler's transcript is made are
+    replayed through the new VAD; only silence follows the transcript."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        slow = asyncio.Event()
+        s, ws, stt, started, _ = await harness(monkeypatch, ["Okay.", "open notepad"], hold_first=slow)
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
+        await settle()
+        assert s.transcription is not None and not s.transcription.done()
+        # The whole command and its silence arrive while the filler is transcribed.
+        await feed(s, [SPEECH] * 20 + [QUIET] * 65, clock)
+        slow.set()
+        # Only silence after the transcription returns.
+        await feed(s, [QUIET] * 10, clock)
+        await s.transcription
+        await quiesce()
+        assert started == ["open notepad"], "the buffered command was replayed and heard"
+        assert len(stt.calls) == 2
+        assert [d for k, d in ws.kinds() if k == "wake.ended"] == [{"heard": True}]
+        assert s.wake_request is None
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Okay...", "Okay\u2026", "\u201cOkay.\u201d", "Hefi.", "Heffy, Heffy.", "\u201cHefi\u2026\u201d"],
+)
+def test_unicode_punctuation_and_name_variants_are_not_requests(monkeypatch, said):
+    """Finding 6: through Session.listen, normal STT punctuation and a name
+    spelled another way keep the recording open, not become a task."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, [said, "open notepad"])
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)
+        await quiesce()
+        assert len(stt.calls) == 1 and started == []
+        assert not [e for e in ws.events if e["type"] == "error"]
+        assert s.wake_request is not None, "listening again for the real request"
+        await feed(s, [SPEECH] * 20 + [QUIET] * 65, clock)
+        await quiesce()
+        assert started == ["open notepad"]
+
+    asyncio.run(run())
+
+
+def test_chime_echo_alone_is_not_speech(monkeypatch):
+    """Finding 5: the client's chime picked up by the microphone alone must
+    not open the request VAD (or become a request)."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, ["unused"])
+        await s.receive(mic(ScriptedDetector.NAME))
+        chime = _chime_pcm()
+        await feed(s, [chime[i : i + 960] for i in range(0, len(chime), 960)] + [QUIET] * 320, clock)
+        await quiesce()
+        assert stt.calls == [] and started == [], "the chime alone is not a request"
+        assert ws.kinds()[-1] == ("wake.ended", {"heard": False})
+        assert s.wake_request is None
+
+    asyncio.run(run())
+
+
+def test_words_spoken_over_the_chime_are_kept(monkeypatch):
+    """Finding 5: speech overlapping the chime still opens the VAD and keeps
+    the request."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, ["open notepad"])
+        await s.receive(mic(ScriptedDetector.NAME))
+        mixed = _mixed_chime_and_speech()
+        chunks = [mixed[i : i + 960] for i in range(0, len(mixed), 960)]
+        await feed(s, chunks + [SPEECH] * 10 + [QUIET] * 65, clock)
+        await quiesce()
+        assert started == ["open notepad"]
+        assert len(stt.calls) == 1
+        assert any(stt.calls[0]), "speech audio reached transcription"
+        assert ws.kinds()[-1] == ("wake.ended", {"heard": True})
+
+    asyncio.run(run())
+
+
+def test_continuous_speech_stays_open_at_29_seconds_and_ends_at_30(monkeypatch):
+    """Finding 4: one detection lasts at most 30 seconds."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, ["scroll down"])
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * (29 * 50), clock)
+        await quiesce()
+        assert s.wake_request is not None and stt.calls == [] and started == [], "still open at 29 s"
+        await feed(s, [SPEECH] * 50, clock)  # to 30 s
+        await quiesce()
+        assert started == ["scroll down"] and len(stt.calls) == 1
+        assert len(stt.calls[0]) <= 30 * RATE * 2 + 480 + 960
+        assert ws.kinds()[-1] == ("wake.ended", {"heard": True})
+
+    asyncio.run(run())
+
+
+def test_the_30_second_deadline_is_shared_across_filler_retries(monkeypatch):
+    """Finding 4: a filler retry does not get a fresh 30 seconds; the shared
+    deadline counts the buffered audio and the retried speech."""
+    clock = [1000.0]
+    monkeypatch.setattr(wake_listen, "_monotonic", lambda: clock[0])
+
+    async def run():
+        s, ws, stt, started, _ = await harness(monkeypatch, ["Okay.", "scroll down"])
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 65, clock)  # 1.5 s of "Okay."
+        await quiesce()
+        assert len(stt.calls) == 1 and started == [] and s.wake_request is not None
+        await feed(s, [SPEECH] * 1420, clock)  # 28.4 s more: 29.9 s in all
+        await quiesce()
+        assert len(stt.calls) == 1, "not cut before the shared deadline"
+        assert s.wake_request is not None and started == []
+        await feed(s, [SPEECH] * 5, clock)  # reaches 30 s in all
+        await quiesce()
+        assert started == ["scroll down"] and len(stt.calls) == 2
+        assert clock[0] <= 1000.0 + wake_listen.MAX_REQUEST_S + 1e-6
+        assert ws.kinds()[-1] == ("wake.ended", {"heard": True})
+
+    asyncio.run(run())
+
+
+def test_the_stt_tail_rejects_oversized_chunks_and_stays_bounded(monkeypatch):
+    """Finding 7: audio over the chunk bounds never reaches the tail or the
+    transcription, and the tail append never holds more than TAIL_S."""
+    async def run():
+        slow = asyncio.Event()
+        s, ws, stt, started, _ = await harness(monkeypatch, ["Okay.", "open notepad"], hold_first=slow)
+        await s.receive(mic(ScriptedDetector.NAME))
+        await feed(s, [SPEECH] * 10 + [QUIET] * 65, [1000.0])  # no fake clock: rate budget is real
+        await settle()
+        assert s.wake_request is None and s.transcription is not None and not s.transcription.done()
+        before = bytes(s._wake_tail)
+        dropped = s._wake_dropped
+        oversized = b"\x7f\x7f" * (wake_listen.MAX_WAKE_CHUNK // 2 + 1)
+        await s.receive(mic(oversized))
+        assert bytes(s._wake_tail) == before, "an oversized chunk is not kept for transcription"
+        assert s._wake_dropped > dropped
+        # Big valid chunks fill the tail to its cap; an over-budget chunk is dropped.
+        cap = int(wake_listen.TAIL_S * RATE) * 2
+        for _ in range(6):
+            await s.receive(mic(b"\x11\x11" * (wake_listen.MAX_WAKE_CHUNK // 2)))
+            assert len(s._wake_tail) <= cap
+        filled = bytes(s._wake_tail)
+        dropped = s._wake_dropped
+        await s.receive(mic(b"\x22\x22" * (wake_listen.MAX_WAKE_CHUNK // 2)))
+        assert s._wake_dropped > dropped
+        assert bytes(s._wake_tail) == filled
+        assert len(s._wake_tail) == cap
+        slow.set()
+        await s.transcription
 
     asyncio.run(run())

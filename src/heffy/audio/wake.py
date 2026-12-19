@@ -999,24 +999,69 @@ class WakeDetector:
 
 # ---------------------------------------------------------------- the request
 
-_LEAD_NAME = r"^(?:(?:hey|hi|ok|okay|эй|ну|окей)[\s,]+)?{name}[\s,.!?:;-]*"
+_LEAD_NAME = r"^(?:(?:hey|hi|ok|okay|эй|ну|окей)[\s,]+)?{name}[\s,.!?:;\"'()\-]*"
+
+
+def _plain(text: str) -> str:
+    """Unicode punctuation folded to plain forms (curly quotes, ellipsis,
+    dashes; NFKC width forms) so classifiers see what the speaker meant."""
+    s = unicodedata.normalize("NFKC", text or "")
+    return (
+        s.translate(
+            {
+                0x2018: "'",
+                0x2019: "'",
+                0x201A: "'",
+                0x201B: "'",
+                0x201C: '"',
+                0x201D: '"',
+                0x201E: '"',
+                0x201F: '"',
+                0x2013: "-",
+                0x2014: "-",
+                0x2212: "-",
+                0x2026: "...",
+                0x00A0: " ",
+            }
+        )
+    )
+
+
+def _bare(word: str) -> str:
+    """A word without punctuation or symbols around/inside it, folded."""
+    s = _plain(word).casefold()
+    return "".join(ch for ch in s if unicodedata.category(ch)[0] not in "PS")
+
+
+def _name_forms(word: str) -> set[str]:
+    word = _plain(word).strip()
+    forms = {word.lower(), _ru_from_latin(word).lower() if _LATIN.match(word) else word.lower()}
+    return forms | {_collapse(f) for f in forms}
 
 
 def strip_name(text: str, word: str) -> str:
     """The request without the name it may start with ("Heffy, open mail" is
-    "open mail"). Speech-to-text may spell a made-up name its own way, so the
-    first word is dropped when it sounds like the name in letters (Heffy,
-    Hefi, Хеффи)."""
-    forms = {word.lower(), _ru_from_latin(word).lower() if _LATIN.match(word) else word.lower()}
-    forms |= {_collapse(f) for f in forms}
+    "open mail"). Speech-to-text may spell a made-up name its own way, so a
+    leading word that sounds like the name in letters (Heffy, Hefi, Хеффи) is
+    dropped too, and a transcript of only name spellings becomes empty."""
+    forms = _name_forms(word)
     names = "|".join(sorted((re.escape(f) for f in forms), key=len, reverse=True))
-    out = re.sub(_LEAD_NAME.format(name=f"(?:{names})"), "", text.strip(), count=1, flags=re.IGNORECASE)
-    if out != text.strip():
-        return out.strip()
-    first, _, rest = text.strip().partition(" ")
-    if rest and _sounds_like(first.strip(",.!?:;").lower(), forms):
-        return rest.strip(" ,.!?:;-")
-    return text.strip()
+    lead = re.compile(_LEAD_NAME.format(name=f"(?:{names})"), re.IGNORECASE)
+    plain = _plain(text).strip()
+    out = plain
+    for _ in range(3):
+        before = out
+        out = lead.sub("", out, count=1).strip()
+        if out == before:
+            break
+    parts = out.split()
+    heard_name = out != plain
+    while parts and _sounds_like(_bare(parts[0]), forms):
+        parts.pop(0)
+        heard_name = True
+    if heard_name:
+        return " ".join(parts).lstrip(" ,.!?:;\"'-")
+    return out
 
 
 def _sounds_like(a: str, forms: set[str]) -> bool:
@@ -1048,9 +1093,12 @@ def filler_words() -> frozenset[str]:
 
 def is_filler(text: str) -> bool:
     """True when everything the transcript says is filler words ("Okay.",
-    "ну, так") and nothing else: not a request yet. Empty is not filler.
-    A real word ("open notepad") is not."""
-    words = [w for w in (t.casefold().strip(".,!?:;-'\"()") for t in text.split()) if w]
+    "Okay…", "ну, так") and nothing else: not a request yet. Empty is not
+    filler. A real word ("open notepad") is not. Unicode punctuation and
+    curly quotes are folded first (STT writes \u201cOkay.\u201d or Okay\u2026)."""
+    plain = _plain(text)
+    words = [_bare(t) for t in plain.split()]
+    words = [w for w in words if w]
     return bool(words) and all(w in filler_words() for w in words)
 
 

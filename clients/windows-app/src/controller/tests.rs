@@ -5651,10 +5651,9 @@ fn what_can_i_say_in_dry_run_is_not_a_dry_run_result() {
 
 // ------------------------------------------------------------------ B4: the request after the name
 
-/// B4: after the name the brain may open the recording again (the person
-/// said only a filler). If nothing real follows, its later wake.ended
-/// {heard: false} ends the episode: the companion waits again instead of
-/// staying "thinking" for a request that is never coming.
+/// B4 (fix round 1): the brain sends one terminal wake.ended per detection.
+/// When only a filler was said and nothing real followed, that one event is
+/// wake.ended {heard: false}: the companion waits again instead of thinking.
 #[test]
 fn a_filler_round_with_nothing_real_returns_the_buddy_to_listening() {
     let mut h = Harness::listening_for_name(wake_on());
@@ -5662,10 +5661,11 @@ fn a_filler_round_with_nothing_real_returns_the_buddy_to_listening() {
         word: "Heffy".into(),
         at: 1.0,
     }));
-    h.event(SessionEvent::WakeEnded(WakeEnded { heard: true }));
-    assert_eq!(h.ctl.view().buddy, BuddyState::Thinking);
+    assert_eq!(h.ctl.view().buddy, BuddyState::Listening);
+    assert!(h.ctl.view().wake.heard);
     h.event(SessionEvent::WakeEnded(WakeEnded { heard: false }));
     assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
+    assert!(!h.ctl.view().wake.heard);
     // And the name listens on: a new detection works as before.
     h.event(SessionEvent::WakeDetected(WakeDetected {
         word: "Heffy".into(),
@@ -5673,3 +5673,5 @@ fn a_filler_round_with_nothing_real_returns_the_buddy_to_listening() {
     }));
     assert!(h.ctl.view().wake.heard);
 }
+
+
