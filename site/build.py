@@ -253,4 +253,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    # Do not raise SystemExit here: C17 appends a top-level discoverability build after this guard.
+    main()
