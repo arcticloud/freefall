@@ -35,7 +35,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 import time
 from io import BytesIO
 from typing import Any, AsyncIterator, Callable, Sequence

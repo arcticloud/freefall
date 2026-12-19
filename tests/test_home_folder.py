@@ -263,7 +263,9 @@ def test_private_home_security_accepts_only_trusted_sids_and_inherited_entries()
     users = "S-1-5-32-545"
     full = 0x1F01FF
     read = 0x1200A9
-    allow = lambda sid, mask, flags=0, kind=0: (kind, flags, mask, sid)
+    def allow(sid, mask, flags=0, kind=0):
+        return (kind, flags, mask, sid)
+
     ok = [allow(me, full, 3), allow(system, full, 3), allow(admins, full, 3)]
     assert _win32.private_home_security(me, ok, me)
     assert _win32.private_home_security(system, ok, me)
@@ -313,7 +315,8 @@ def test_windows_existing_home_acl_is_checked_and_a_broad_acl_fails(tmp_path):
     directory = tmp_path / ".heffy"
     directory.mkdir()
     icacls = ["icacls", str(directory)]
-    run = lambda args: subprocess.run(icacls + args, check=True, capture_output=True)
+    def run(args):
+        return subprocess.run(icacls + args, check=True, capture_output=True)
     run(["/inheritance:r", "/grant:r", f"*{user}:(OI)(CI)F", "/grant:r", "*S-1-5-18:(OI)(CI)F",
          "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "/Q"])
     assert _win32.home_directory_problem(str(directory)) is None

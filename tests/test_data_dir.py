@@ -1,6 +1,5 @@
 """~/.heffy holds the brain's control socket, so it must stay private (0700)."""
 
-import ntpath
 import sys
 
 import pytest

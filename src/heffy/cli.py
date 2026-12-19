@@ -565,7 +565,6 @@ def all_good_line(has_app: bool, terminal_ready: bool) -> str:
 def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
     """Fixes for the permissions of the app that runs this terminal."""
     fixes: list[str] = []
-    w = words()
     for name, status, _why in perms:
         if name == "Microphone":
             if status == "DENIED":
