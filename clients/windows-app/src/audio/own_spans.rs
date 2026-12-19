@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(dur, ms(400));
         // Two identical streams; both hand over a batch before the start,
         // start (the buffered span is published), and hand over a second.
-        let mut stream = |own: Arc<OwnSpans>| {
+        let stream = |own: Arc<OwnSpans>| {
             let mut s = StreamSpans::new(own);
             s.batch(None, t0, 0, rate, frames, false);
             s.started();

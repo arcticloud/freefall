@@ -6858,7 +6858,6 @@ fn the_chime_and_a_sound_right_behind_it_are_both_left_out() {
         "same readings, empty timeline: playing"
     );
 }
-=======
 /// Sol L3 finding 1: a malformed settings file next to a protected copy
 /// written by a newer Heffy version stays exactly where it is. The
 /// future-seal check runs first, so the file is not moved to `.bad` and
