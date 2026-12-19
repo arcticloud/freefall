@@ -362,6 +362,8 @@ pub struct Controller {
     followup_wait: Duration,
     /// How much quiet after speech ends the follow-up answer (shorter in tests).
     followup_silence: Duration,
+    /// The session the current follow-up answer window belongs to.
+    followup_serial: u64,
     // 026-B5 end
     live_on: bool,
     wants_live: bool,
@@ -537,6 +539,71 @@ fn is_question_back(text: &str) -> bool {
     t.ends_with('?') || t.ends_with('？') || t.ends_with('؟')
 }
 
+// 026-B5 review, finding 9: what the model's plain words are. The person's
+// own request decides: only a request that was a question gets an answer
+// card; a say while working is progress, and a question back listens again.
+/// A request phrased politely is still a task ("Can you open Notepad?"):
+/// an action verb after the polite lead decides.
+const REQUEST_ACTION_VERBS: &[&str] = &[
+    "open", "launch", "start", "run", "close", "quit", "exit", "click", "press", "tap", "type",
+    "write", "enter", "paste", "copy", "scroll", "move", "drag", "switch", "find", "search",
+    "play", "pause", "stop", "mute", "unmute", "maximize", "minimize", "restore", "save",
+    "print", "send", "install", "download", "upload", "set", "change", "turn", "go", "navigate",
+    "zoom", "select", "clear", "fill", "submit", "restart", "bring", "focus", "check", "sort",
+    "filter", "открой", "откройте", "открыть", "запусти", "запустите", "запустить", "нажми",
+    "нажмите", "нажать", "напиши", "напишите", "написать", "напечатай", "напечатать", "набери",
+    "набрать", "включи", "включить", "выключи", "выключить", "закрой", "закройте", "закрыть",
+    "найди", "найти", "скопируй", "скопировать", "вставь", "вставить", "удали", "удалить",
+    "отправь", "отправить", "сохрани", "сохранить", "пролистай", "пролистать", "прокрути",
+    "прокрутить", "поставь", "поставить", "переключи", "переключить", "сверни", "свернуть",
+    "разверни", "развернуть", "скинь", "прислать",
+];
+const REQUEST_POLITE_LEADS: &[&str] = &[
+    "could you please", "could you", "can you please", "can you", "would you please", "would you",
+    "will you please", "will you", "please", "можешь ли ты", "можешь ли", "можешь ты", "можешь",
+    "мог бы ты", "мог бы", "не мог бы ты", "не мог бы", "ты можешь",
+];
+const REQUEST_QUESTION_WORDS: &[&str] = &[
+    "what", "why", "how", "when", "where", "who", "whom", "whose", "which", "что", "кто", "как",
+    "почему", "зачем", "где", "когда", "какой", "какая", "какое", "какие", "каких", "сколько",
+    "чем", "чего", "отчего", "куда", "откуда",
+];
+const REQUEST_QUESTION_LEADS: &[&str] = &[
+    "what's", "how's", "what is", "how many", "how much", "can you tell", "could you tell",
+    "do you know", "explain", "describe", "tell me", "summarize", "translate", "define", "compare",
+    "объясни", "расскажи", "подскажи", "подсказать", "переведи", "опиши", "можно ли", "в чём",
+    "в чем", "можешь подсказать", "можешь сказать", "можешь рассказать",
+];
+
+fn is_request_action(text: &str) -> bool {
+    let t = text.trim().to_lowercase();
+    let mut t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    for lead in REQUEST_POLITE_LEADS {
+        if let Some(rest) = t.strip_prefix(lead) {
+            t = rest.trim_start_matches([' ', ',', '.', ':', ';', '!', '—', '-']).into();
+            break;
+        }
+    }
+    let first = t.split(|c: char| " ,.:;!—-".contains(c)).next().unwrap_or("");
+    REQUEST_ACTION_VERBS.contains(&first)
+}
+
+fn request_is_question(title: &str) -> bool {
+    let t = title.trim().to_lowercase();
+    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    if t.is_empty() || is_request_action(&t) {
+        return false;
+    }
+    if is_question_back(&t) {
+        return true;
+    }
+    if REQUEST_QUESTION_LEADS.iter().any(|p| t.starts_with(p)) {
+        return true;
+    }
+    let first = t.split(|c: char| " ,.:;!—-".contains(c)).next().unwrap_or("");
+    REQUEST_QUESTION_WORDS.contains(&first)
+}
+
 /// Follow-up listening: Heffy asked the person a question back; the
 /// microphone stays open for the answer without the wake word, and the
 /// transcribed answer continues the same task.
@@ -550,6 +617,16 @@ struct FollowUp {
     /// The person started speaking the answer, and when they were last loud.
     heard: bool,
     last_loud: Instant,
+    /// The session this answer window belongs to (the close signal goes
+    /// nowhere else).
+    serial: u64,
+}
+
+/// Follow-up answers are heard in acting modes only: the brain opens its
+/// answer window there and treats the recording like a request after the
+/// name. In dry-run or Guide nothing acts, so nothing listens (026-B5).
+fn followup_mode_ok(mode: &str) -> bool {
+    mode == "drive" || mode == "background"
 }
 // 026-B5 end
 
@@ -940,6 +1017,7 @@ impl Controller {
             followup: None,
             followup_wait: FOLLOWUP_WAIT,
             followup_silence: FOLLOWUP_SILENCE,
+            followup_serial: 0,
             // 026-B5 end
             live_on: false,
             wants_live: false,
@@ -1183,7 +1261,7 @@ impl Controller {
     /// Ends everything (Quit, or the shell closing).
     pub fn shutdown(&mut self) {
         self.wake_off(false);
-        self.followup = None; // 026-B5
+        self.cancel_followup("quit"); // 026-B5: the answer window closes too
         if self.listening || self.live_on {
             let _ = self.ports.mic.stop();
         }
@@ -1368,8 +1446,8 @@ impl Controller {
     /// name ends, and the screen stops saying Heffy listens or thinks. True
     /// when something was waiting (the caller shows why, `short`).
     fn end_waiting(&mut self, short: &str) -> bool {
-        let mut waiting = false;
-        self.followup = None; // 026-B5
+        let mut waiting = self.followup.is_some(); // 026-B5: an answer window was waiting
+        self.cancel_followup("waiting ended"); // 026-B5: the window closes, the audio is discarded
         if self.listening {
             self.stop_mic();
             self.listening = false;
@@ -2930,11 +3008,22 @@ impl Controller {
             || self.live_on
             || self.stopped
             || self.wake_test.running()
+            || self.wake_word.heard  // the wake request owns the microphone again
+            || !followup_mode_ok(&self.session_mode)
         {
             self.cancel_followup("ended");
             return;
         }
         let now = Instant::now();
+        // S21: never record while Windows is locked, disconnected or on the
+        // secure desktop (026-B5 review, finding 5) — before the microphone
+        // opens and the whole time it stays open.
+        if self.ports.desk.away() {
+            if f.mic || now >= f.until {
+                self.cancel_followup("Windows is locked");
+            }
+            return;
+        }
         if !f.mic {
             if self.listening {
                 self.followup = None; // the talk key took the microphone
@@ -2945,6 +3034,9 @@ impl Controller {
                     log("followup: the question took too long to speak");
                     self.trace("followup:timeout".into());
                     self.followup = None;
+                    // The brain's answer window must not hold the
+                    // microphone for a question nobody could answer.
+                    self.close_followup_window();
                 }
                 return;
             }
@@ -2956,6 +3048,7 @@ impl Controller {
                         mic: true,
                         heard: false,
                         last_loud: now,
+                        serial: self.session_serial,
                     });
                     self.buddy(BuddyState::Listening, None);
                     log("followup: listening");
@@ -2964,6 +3057,7 @@ impl Controller {
                 Err(e) => {
                     log(&format!("followup: microphone unavailable: {e}"));
                     self.followup = None;
+                    self.close_followup_window();
                 }
             }
             return;
@@ -2985,6 +3079,8 @@ impl Controller {
             || self.live_on
             || self.stopped
             || self.wake_test.running()
+            || self.wake_word.heard
+            || !followup_mode_ok(&self.session_mode)
             || self.conn != Conn::Connected
             || self.session.is_none()
         {
@@ -2999,7 +3095,9 @@ impl Controller {
             mic: false,
             heard: false,
             last_loud: now,
+            serial: self.session_serial,
         });
+        self.followup_serial = self.session_serial;
         log("followup: waiting for the answer");
         self.trace("followup:asked".into());
         self.sync_followup();
@@ -3023,6 +3121,15 @@ impl Controller {
         self.trace(format!("followup:{why}"));
     }
 
+    /// Tells the brain its answer window is over, and only when the window
+    /// is this session's: an empty end that reaches a window-less session
+    /// would read as an empty push-to-talk request (026-B5).
+    fn close_followup_window(&mut self) {
+        if self.session_serial == self.followup_serial {
+            self.send_or_queue(Inbound::AudioEnd { pointer: None });
+        }
+    }
+
     fn cancel_followup(&mut self, why: &str) {
         let Some(f) = self.followup.take() else { return };
         if f.mic && self.listening {
@@ -3032,6 +3139,12 @@ impl Controller {
                 self.buddy(BuddyState::Idle, None);
             }
         }
+        // 026-B5 review, findings 1 and 3: whatever audio of the answer
+        // already reached the brain is not the answer any more. The brain's
+        // answer window is told it is over, and the recording is discarded
+        // there (an empty end never becomes a push-to-talk request on a
+        // brain that opened the window).
+        self.close_followup_window();
         log(&format!("followup: ended ({why})"));
         self.trace(format!("followup:end:{why}"));
     }
@@ -3044,7 +3157,7 @@ impl Controller {
         if self.listening || self.live_on {
             return;
         }
-        self.followup = None; // 026-B5: the talk key takes over the microphone
+        self.cancel_followup("the talk key took the microphone"); // 026-B5
         if self.wake_test.running() {
             // The test's microphone is the test's: what is said goes to the
             // detector only, never to a request.
@@ -3103,7 +3216,11 @@ impl Controller {
         if !self.listening || self.live_on {
             return;
         }
-        self.followup = None; // 026-B5: released by hand during follow-up
+        // 026-B5: released by hand during follow-up; if audio of the answer
+        // was already sent, it goes to the brain's answer window as the
+        // answer (a release during a follow-up is the person's hand, not a
+        // task the brain asked for, so the window routing decides).
+        self.followup = None;
         self.stop_mic();
         self.listening = false;
         let pointer = (self.ports.cursor)();
@@ -3415,6 +3532,13 @@ impl Controller {
     /// and the state (each pass of the UI thread), and pauses it while a
     /// reply plays so Heffy does not wake itself.
     fn sync_wake(&mut self) {
+        // 026-B5 review, finding 4: while the follow-up waits for the answer
+        // (even while Heffy is still speaking the question), the wake stream
+        // must not take the microphone back: its own cleanup would stop the
+        // follow-up's recording. It comes back when the answer window ends.
+        if self.followup.is_some() {
+            return;
+        }
         self.wake_audio();
         // S21: not while Windows is locked, disconnected or on the secure desktop.
         self.desk_away = self.settings.wake_on && self.ports.desk.away();
@@ -3963,16 +4087,28 @@ impl Controller {
                 if t.is_empty() {
                     return;
                 }
-                // 026-B5: a model's question back to the person is not an
-                // answer: no Copy/Insert card, Heffy speaks/shows it and
-                // listens again for the answer without the wake word.
+                // 026-B5 review, finding 9: progress, a clarification and the
+                // answer to the person's own question are different things.
+                // A question back (ends with "?") is spoken and listened to,
+                // never a Copy/Insert card. A reply to a question the person
+                // asked is the answer card. Any other model line (a progress
+                // word while working) is shown and spoken without a card.
                 let question_back = !own && is_question_back(&t);
+                let answer_card = own
+                    || (!question_back
+                        && match self.active_task.as_ref().and_then(|id| self.tasks.get(id)) {
+                            Some(task) => request_is_question(&task.title),
+                            None => true, // no request in front: it stands as the answer
+                        });
                 if question_back {
                     self.trace("followup:question".into());
                     self.view.answer = None;
-                } else {
+                } else if answer_card {
                     self.view.answer = Some(t.clone());
                     self.view.answer_local = own;
+                } else {
+                    self.trace("say:progress".into());
+                    self.view.answer = None;
                 }
                 self.overlay(OverlayCmd::Say { text: t.clone() });
                 if let Some(id) = self.active_task.clone()
@@ -4228,7 +4364,10 @@ impl Controller {
             SessionEvent::Stopped => {
                 self.trace("stopped".into());
                 self.stopped = true;
-                self.followup = None; // 026-B5
+                // 026-B5 review, finding 2: Stop also stops the answer
+                // listening at once; the microphone closes and whatever was
+                // recorded is discarded (the brain discards its copy too).
+                self.cancel_followup("stopped");
                 self.ports.speech.stop();
                 self.buddy(BuddyState::Paused, Some("Stopped".into()));
             }

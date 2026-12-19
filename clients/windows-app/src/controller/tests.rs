@@ -6589,6 +6589,8 @@ fn a_malformed_file_next_to_a_future_seal_is_untouched_and_read_only() {
 #[test]
 fn a_question_back_is_spoken_and_waits_for_the_answer_without_an_answer_card() {
     let mut s = accepted();
+    s.mode = "drive".into();
+    s.drive_consent = true;
     s.voice_on = true;
     let mut h = Harness::connected(s);
     h.ctl.set_followup_wait(std::time::Duration::from_millis(120));
@@ -6636,7 +6638,10 @@ fn a_question_back_is_spoken_and_waits_for_the_answer_without_an_answer_card() {
 
 #[test]
 fn follow_up_listening_ends_quietly_when_nobody_answers() {
-    let mut h = Harness::connected(accepted());
+    let mut s = accepted();
+    s.mode = "drive".into();
+    s.drive_consent = true;
+    let mut h = Harness::connected(s);
     h.ctl.set_followup_wait(std::time::Duration::from_millis(30));
     h.event(SessionEvent::Say("Which file should I open?".into()));
     assert!(h.ctl.view().answer.is_none());
@@ -6646,8 +6651,138 @@ fn follow_up_listening_ends_quietly_when_nobody_answers() {
     assert!(!h.ctl.in_followup());
     assert!(!h.ctl.view().listening);
     assert_eq!(h.ctl.view().buddy, BuddyState::Idle);
-    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { .. })), "silence sends no request");
+    // The brain's answer window is told the window closed without an answer;
+    // nothing of it is a request (an empty end, no pointer).
+    let closes = h
+        .sent()
+        .iter()
+        .any(|m| matches!(m, Inbound::AudioEnd { pointer: None }));
+    assert!(closes, "the empty end closes the answer window: {:?}", h.sent());
+    assert!(!h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { pointer: Some(_) })), "silence sends no request");
     assert_eq!(h.rec.borrow().mic_stops, 1);
+}
+
+// 026-B5 review, finding 2: Stop also stops the answer listening at once;
+// nothing keeps recording after it.
+#[test]
+fn stop_ends_the_follow_up_listening_and_discards_the_recording() {
+    let mut s = accepted();
+    s.mode = "drive".into();
+    s.drive_consent = true;
+    let mut h = Harness::connected(s);
+    h.ctl.set_followup_wait(std::time::Duration::from_millis(120));
+    h.event(SessionEvent::Say("Which file should I open?".into()));
+    assert!(h.ctl.view().listening && h.ctl.in_followup());
+    h.event(SessionEvent::Stopped);
+    h.ctl.tick();
+    assert!(!h.ctl.in_followup());
+    assert!(!h.ctl.view().listening, "the microphone closed at once");
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+    assert!(
+        h.sent().iter().any(|m| matches!(m, Inbound::AudioEnd { pointer: None })),
+        "the brain is told the window is over and discards the audio"
+    );
+}
+
+// 026-B5 review, finding 4: with the wake word on and Heffy still speaking
+// the question, the wake stream must not take the microphone back while the
+// follow-up waits; it returns when the answer window ends.
+#[test]
+fn the_wake_stream_waits_while_the_follow_up_waits_for_the_answer() {
+    let mut s = wake_on();
+    s.mode = "drive".into();
+    s.drive_consent = true;
+    s.wake_word = "Heffy".into();
+    let mut h = {
+        let mut h = Harness::connected(s);
+        h.internal
+            .send(Internal::Speech(SpeechMsg::WakeStatus { ready: true, problem: None }))
+            .unwrap();
+        h.ctl.tick();
+        h.sent();
+        h.brain_listens("Heffy");
+        assert_eq!(h.rec.borrow().mic_starts, 1, "the wake stream's microphone is open");
+        h
+    };
+    h.ctl.set_followup_wait(std::time::Duration::from_millis(120));
+    h.rec.borrow_mut().speaking = true; // Heffy is saying the question
+    h.event(SessionEvent::Say("Which file should I open?".into()));
+    h.ctl.tick();
+    assert!(h.ctl.in_followup(), "the answer window is open");
+    assert!(!h.ctl.view().listening, "the microphone waits for the voice to end");
+    assert_eq!(h.rec.borrow().mic_stops, 1, "the wake stream's microphone was released for the answer");
+    h.rec.borrow_mut().speaking = false;
+    h.ctl.tick();
+    assert!(h.ctl.view().listening, "the microphone opens for the answer");
+    assert_eq!(h.rec.borrow().mic_starts, 2);
+    // The window ends (nobody answers): the wake stream comes back.
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    h.ctl.tick();
+    assert!(!h.ctl.in_followup());
+    h.ctl.tick();
+    let sent = h.sent();
+    assert!(
+        sent.iter().any(|m| matches!(m, Inbound::WakeStart { .. })),
+        "the wake stream returns after the answer window: {sent:?}"
+    );
+}
+
+// 026-B5 review, finding 5: the answer is never recorded while Windows is
+// locked, and the recording stops the moment the desktop goes away.
+#[test]
+fn the_follow_up_never_records_while_windows_is_locked() {
+    let mut s = accepted();
+    s.mode = "drive".into();
+    s.drive_consent = true;
+    let mut h = Harness::connected(s);
+    h.ctl.set_followup_wait(std::time::Duration::from_millis(120));
+    h.rec.borrow_mut().away = true;
+    h.event(SessionEvent::Say("Which file should I open?".into()));
+    h.ctl.tick();
+    assert!(h.ctl.in_followup());
+    assert!(!h.ctl.view().listening, "no microphone while Windows is locked");
+    assert_eq!(h.rec.borrow().mic_starts, 0);
+    // The desktop comes back: the microphone opens for the answer.
+    h.rec.borrow_mut().away = false;
+    h.ctl.tick();
+    assert!(h.ctl.view().listening);
+    assert_eq!(h.rec.borrow().mic_starts, 1);
+    // Windows locks again mid-answer: the recording stops at once.
+    h.rec.borrow_mut().away = true;
+    h.ctl.tick();
+    assert!(!h.ctl.view().listening);
+    assert_eq!(h.rec.borrow().mic_stops, 1);
+    assert!(!h.ctl.in_followup());
+}
+
+// 026-B5 review, finding 9: progress, clarification and the answer are
+// different; only the answer to the person's own question is a card.
+#[test]
+fn a_say_while_working_is_progress_and_not_an_answer_card() {
+    let mut s = accepted();
+    s.voice_on = true;
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "open Notepad and write hello"));
+    h.event(SessionEvent::Say("Opening Notepad".into()));
+    assert!(h.ctl.view().answer.is_none(), "a progress word is not a Copy/Insert card");
+    assert!(!h.ctl.in_followup(), "progress starts no follow-up listening");
+    assert_eq!(h.rec.borrow().spoken, ["Opening Notepad"], "progress is still spoken");
+}
+
+#[test]
+fn a_request_pharsed_as_a_question_is_a_task_and_gets_no_card() {
+    let mut s = accepted();
+    s.voice_on = true;
+    let mut h = Harness::connected(s);
+    h.event(task(1, "active", "Can you open Notepad?"));
+    h.event(SessionEvent::Say("Opening Notepad now".into()));
+    assert!(h.ctl.view().answer.is_none(), "a task phrased as a question gets no card");
+    assert!(!h.ctl.in_followup());
+    assert_eq!(h.rec.borrow().spoken, ["Opening Notepad now"]);
+    // The same words after a question request are the answer.
+    h.event(task(2, "active", "what is the capital of France"));
+    h.event(SessionEvent::Say("The capital of France is Paris.".into()));
+    assert_eq!(h.ctl.view().answer.as_deref(), Some("The capital of France is Paris."));
 }
 
 #[test]
