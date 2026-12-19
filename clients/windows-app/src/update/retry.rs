@@ -211,10 +211,12 @@ pub fn error_class_of(stdout: &str) -> Option<ErrorClass> {
 }
 
 /// The `Retry-After` seconds the brain reported in its last JSON line, if any.
-pub fn retry_after_of(stdout: &str) -> Option<u64> {
+/// Seconds may be fractional; they are waited exactly, never rounded down.
+pub fn retry_after_of(stdout: &str) -> Option<f64> {
     let line = stdout.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
-    v.get("retry_after")?.as_u64()
+    let seconds = v.get("retry_after")?.as_f64()?;
+    (seconds.is_finite() && seconds >= 0.0).then_some(seconds)
 }
 
 /// One failed attempt, as [`retry`] reports it.
@@ -222,7 +224,7 @@ pub fn retry_after_of(stdout: &str) -> Option<u64> {
 pub struct Failure {
     pub class: ErrorClass,
     /// The `Retry-After` the server sent, in seconds, if any.
-    pub retry_after: Option<u64>,
+    pub retry_after: Option<f64>,
     pub message: String,
 }
 
@@ -251,8 +253,10 @@ pub fn retry<T>(
                 // No wait after the last attempt: the loop returns right after.
                 if attempt + 1 < ATTEMPTS {
                     let mut wait = Duration::from_secs(BACKOFF_SECS[attempt.min(BACKOFF_SECS.len() - 1)]);
-                    if let Some(ra) = last.retry_after {
-                        wait = wait.max(Duration::from_secs(ra));
+                    if let Some(ra) = last.retry_after
+                        && let Ok(deadline) = Duration::try_from_secs_f64(ra)
+                    {
+                        wait = wait.max(deadline);
                     }
                     sleep(wait);
                 }
@@ -303,10 +307,59 @@ pub fn now_unix() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// The fields of a result record that are copied when an install outcome is
+/// kept beside a later startup verification.
+const RESULT_FIELDS: [&str; 10] = [
+    "schema",
+    "stage",
+    "attempt",
+    "ok",
+    "error_class",
+    "message",
+    "current",
+    "version",
+    "started",
+    "at",
+];
+
+fn only_install_record(v: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = v.as_object()?;
+    if obj.get("stage").and_then(|s| s.as_str()) != Some("install") {
+        return None;
+    }
+    let mut kept = serde_json::Map::new();
+    for k in RESULT_FIELDS {
+        if let Some(val) = obj.get(k) {
+            kept.insert(k.to_string(), val.clone());
+        }
+    }
+    Some(serde_json::Value::Object(kept))
+}
+
+/// The install outcome in the existing result file, if it has one: a top-level
+/// install record, or one already carried under `previous` by a verification.
+/// Only the known result fields are kept, never arbitrary JSON from the file.
+fn recorded_install(local_dir: &Path) -> Option<serde_json::Value> {
+    let path = local_dir.join(RESULT_FILE);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > 64 * 1024 {
+        return None;
+    }
+    let data = std::fs::read(&path).ok()?;
+    let v: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    match v.get("stage").and_then(|s| s.as_str()) {
+        Some("install") => only_install_record(&v),
+        Some("verify") => v.get("previous").and_then(only_install_record),
+        _ => None,
+    }
+}
+
 /// Write one stage's result to `local_dir\update-result.json`, replacing
-/// whatever was there. The file is for the diagnostics export and the next
-/// task; a failure to write is reported to the caller, never fatal to the
-/// update itself. `error_class` is omitted from the file when `ok` is true.
+/// whatever was there. A startup verification keeps a recorded install
+/// outcome beside it under `previous`, so neither overwrites the other. The
+/// file is for the diagnostics export and the next task; a failure to write
+/// is reported to the caller, never fatal to the update itself. `error_class`
+/// is omitted from the file when `ok` is true.
 pub fn record_update_result(local_dir: &Path, a: &Attempt<'_>) -> Result<(), String> {
     let mut map = serde_json::Map::new();
     map.insert("schema".into(), 1.into());
@@ -321,6 +374,11 @@ pub fn record_update_result(local_dir: &Path, a: &Attempt<'_>) -> Result<(), Str
     map.insert("version".into(), a.version.clone().into());
     map.insert("started".into(), a.started.into());
     map.insert("at".into(), a.at.into());
+    if a.stage == "verify"
+        && let Some(install) = recorded_install(local_dir)
+    {
+        map.insert("previous".into(), install);
+    }
     let text = serde_json::to_vec(&serde_json::Value::Object(map)).map_err(|e| e.to_string())?;
     write_result_file(local_dir, &text)
 }

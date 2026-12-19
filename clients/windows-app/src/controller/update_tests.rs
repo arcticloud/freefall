@@ -891,3 +891,49 @@ fn a_failed_install_at_quit_is_recorded_and_kept_for_the_next_start() {
     assert!(dir.join(crate::update::MANIFEST).exists());
     assert!(dir.join(crate::update::SIGNATURE).exists());
 }
+
+/// Startup verification after a failed install at quit never overwrites the
+/// recorded install outcome: the result file keeps both.
+#[test]
+fn startup_verification_keeps_the_install_outcome_in_the_result_file() {
+    let mut h = Harness::connected(accepted());
+    to_ready(&mut h);
+    rec(|r| r.launch_fails = true);
+    h.act(UiAction::Quit { injected: false });
+    let file = h.local.join(crate::update::retry::RESULT_FILE);
+    let install: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(install["stage"], "install");
+    assert_eq!(install["ok"], false);
+    assert_eq!(install["version"], "0.9.0");
+    let (dir, rec_) = (h.dir.clone(), h.rec.clone());
+    drop(h);
+    rec(|r| r.launch_fails = false);
+    let mut again = super::harness_at(dir, rec_);
+    again.ctl.start();
+    assert_eq!(again.ctl.view().update.phase, "verifying");
+    update(
+        &mut again,
+        UpdateMsg::Attempted(
+            crate::update::retry::Stage::Verify,
+            attempt(
+                1,
+                true,
+                crate::update::retry::ErrorClass::Other,
+                "Heffy 0.9.0 is verified again.",
+                500.0,
+            ),
+        ),
+    );
+    let file = again.local.join(crate::update::retry::RESULT_FILE);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(v["stage"], "verify");
+    assert_eq!(v["ok"], true);
+    assert_eq!(
+        v["previous"]["stage"], "install",
+        "the install outcome is kept beside it"
+    );
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["version"], "0.9.0");
+    assert_eq!(v["previous"]["error_class"], "hash_mismatch");
+    assert_eq!(v["previous"]["at"], install["at"]);
+}

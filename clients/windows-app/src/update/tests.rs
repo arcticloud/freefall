@@ -642,7 +642,7 @@ fn a_rate_limit_respects_retry_after() {
             if calls == 1 {
                 Err(retry::Failure {
                     class: retry::ErrorClass::RateLimited,
-                    retry_after: Some(5),
+                    retry_after: Some(5.0),
                     message: "limited".into(),
                 })
             } else {
@@ -668,7 +668,7 @@ fn a_long_retry_after_is_deferred_until_the_deadline() {
         |_| {
             Err::<(), _>(retry::Failure {
                 class: retry::ErrorClass::RateLimited,
-                retry_after: Some(3600),
+                retry_after: Some(3600.0),
                 message: "limited".into(),
             })
         },
@@ -766,7 +766,7 @@ fn error_messages_are_classified() {
 fn retry_after_is_read_from_the_answer() {
     assert_eq!(
         retry::retry_after_of(r#"{"status":"error","error":"limited","retry_after":42}"#),
-        Some(42)
+        Some(42.0)
     );
     assert_eq!(retry::retry_after_of(r#"{"status":"error","error":"limited"}"#), None);
     assert_eq!(retry::retry_after_of("not json"), None);
@@ -985,4 +985,163 @@ fn an_invalid_test_reopen_target_refuses_and_never_names_the_installed_exe() {
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"\\server\share\heffy.exe")), None);
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\Windows")), None);
     assert_eq!(test_reopen_target(std::ffi::OsStr::new(r"C:\heffy-tests\missing\heffy.exe")), None);
+}
+
+// ------------------------------------------------- fix round 2: deadlines, sticky
+
+/// The brain's fractional `Retry-After` is read and waited exactly, never
+/// truncated or rounded down to an earlier deadline.
+#[test]
+fn retry_after_keeps_a_fractional_deadline() {
+    assert_eq!(
+        retry::retry_after_of(r#"{"status":"error","retry_after":9.5}"#),
+        Some(9.5)
+    );
+    assert_eq!(retry::retry_after_of(r#"{"status":"error","retry_after":-1}"#), None);
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let err = retry::retry(
+        |_| {
+            Err::<(), _>(retry::Failure {
+                class: retry::ErrorClass::RateLimited,
+                retry_after: Some(9.5),
+                message: "limited".into(),
+            })
+        },
+        &mut |d| sleeps.push(d),
+    );
+    assert!(err.is_err());
+    assert_eq!(
+        sleeps,
+        vec![
+            std::time::Duration::from_millis(9500),
+            std::time::Duration::from_millis(9500)
+        ],
+        "the fractional deadline is kept"
+    );
+}
+
+/// The production retry path waits the brain's exact fractional deadline.
+#[test]
+fn run_update_defers_to_the_exact_fractional_retry_after() {
+    let answers = [
+        r#"{"status":"error","error":"GitHub is limiting requests right now. Try again in an hour.","error_class":"rate_limited","retry_after":12.5}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#
+            .to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    run_update("0.2.6", || Ok(it.next().unwrap()), &mut |d| sleeps.push(d), &mut |_| {});
+    assert_eq!(sleeps, vec![std::time::Duration::from_millis(12500)]);
+}
+
+/// End to end from the brain's answer for a source that answered 400 and a
+/// mirror that answered 503: the class stays `bad_manifest` and the worker
+/// never retries the source that answered 400.
+#[test]
+fn run_update_never_retries_a_source_400_over_a_mirror_503() {
+    let answers = [
+        r#"{"current":"0.2.6","error":"GitHub answered 400. Try again later.","error_class":"bad_manifest","releases_url":"https://github.com/arcticloud/heffy/releases","status":"error"}"#
+            .to_string(),
+        r#"{"status":"up_to_date","message":"Heffy is up to date."}"#.to_string(),
+    ];
+    let mut it = answers.into_iter();
+    let mut calls = 0;
+    let mut sleeps: Vec<std::time::Duration> = Vec::new();
+    let o = run_update(
+        "0.2.6",
+        || {
+            calls += 1;
+            Ok(it.next().unwrap())
+        },
+        &mut |d| sleeps.push(d),
+        &mut |_| {},
+    );
+    assert!(
+        matches!(&o, Outcome::Failed(m) if m.contains("GitHub answered 400")),
+        "the source's 400 is the answer"
+    );
+    assert_eq!(calls, 1, "the worker never retries a source that answered 400");
+    assert!(sleeps.is_empty());
+}
+
+/// A startup verification written after an install outcome keeps both in the
+/// result file: the verification is what happened last, the install outcome
+/// is kept under `previous` and never overwritten by a later verification.
+#[test]
+fn startup_verification_keeps_the_recorded_install_outcome() {
+    let dir = std::env::temp_dir().join(format!("heffy-result-previous-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let install = retry::Attempt {
+        stage: "install",
+        attempt: 1,
+        error_class: "msi_failed",
+        ok: false,
+        message: "msiexec failed with exit code 1603.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 10.0,
+        at: 12.0,
+    };
+    assert!(retry::record_update_result(&dir, &install).is_ok());
+    let verify = retry::Attempt {
+        stage: "verify",
+        attempt: 1,
+        error_class: "",
+        ok: true,
+        message: "Heffy 0.9.0 is verified again.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 20.0,
+        at: 21.0,
+    };
+    assert!(retry::record_update_result(&dir, &verify).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!((v["stage"].as_str(), v["ok"].as_bool()), (Some("verify"), Some(true)));
+    assert_eq!(v["previous"]["stage"], "install");
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["error_class"], "msi_failed");
+    assert_eq!(v["previous"]["message"], "msiexec failed with exit code 1603.");
+    assert_eq!(v["previous"]["version"], "0.9.0");
+    assert_eq!(v["previous"]["at"], 12.0);
+    // A later verification failure keeps the install outcome beside it too.
+    let verify_fail = retry::Attempt {
+        stage: "verify",
+        attempt: 2,
+        error_class: "hash_mismatch",
+        ok: false,
+        message: "The installer does not match the signed manifest, so it was not installed.".into(),
+        current: "0.2.6".into(),
+        version: "0.9.0".into(),
+        started: 20.0,
+        at: 30.0,
+    };
+    assert!(retry::record_update_result(&dir, &verify_fail).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "verify");
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["error_class"], "hash_mismatch");
+    assert_eq!(v["previous"]["stage"], "install");
+    assert_eq!(v["previous"]["ok"], false);
+    assert_eq!(v["previous"]["at"], 12.0);
+    // A new stage replaces both.
+    let check = retry::Attempt {
+        stage: "check",
+        attempt: 1,
+        error_class: "offline",
+        ok: false,
+        message: "Could not reach GitHub.".into(),
+        current: "0.2.6".into(),
+        version: "".into(),
+        started: 40.0,
+        at: 41.0,
+    };
+    assert!(retry::record_update_result(&dir, &check).is_ok());
+    let v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(retry::RESULT_FILE)).unwrap()).unwrap();
+    assert_eq!(v["stage"], "check");
+    assert!(v.get("previous").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }

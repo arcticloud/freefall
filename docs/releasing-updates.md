@@ -49,10 +49,16 @@ up. The app retries by the error class the brain's JSON answer carries
 as `bad_manifest` and is not mistaken for a server problem. A `Retry-After`
 header on a 429, 403 or 5xx answer defers the next attempt until the
 deadline the server named (at least the backoff): the server's instruction is
-honoured in full, however long it is, and the person can always quit Heffy
-and start it again. A bad manifest, a SHA-256 or size mismatch and a bad
-signature are never retried. The folder ACL, held handles, waiter and
-`msiexec` checks are unchanged.
+honoured in full, however long it is, and decimal seconds are kept exactly
+while an HTTP-date is rounded up (never down) so the app never wakes before
+the deadline. Across mirror sources the latest `Retry-After` deadline wins, so
+a later transient answer without a deadline does not discard an earlier
+source's longer wait. The person can always quit Heffy and start it again. A
+bad manifest, a SHA-256 or size mismatch and a bad signature are never
+retried; a non-retryable class from any source (for example an HTTP 400,
+`bad_manifest`, or an integrity failure) is final and stops mirror fallback at
+once, so no later mirror's transient error can turn it into a retry. The
+folder ACL, held handles, waiter and `msiexec` checks are unchanged.
 
 **Staged rollout for mirrors.** An older client refuses a manifest that
 carries fields it does not know, so `mirrors` may appear in a signed manifest
@@ -92,9 +98,10 @@ primary download fails, the mirrors are tried in order; each source gets the
 same retries for transient failures and the same file-name, size-cap, exact
 size and SHA-256 check, and a failed part file is deleted before the next
 source is tried. A source that sends the wrong bytes — a SHA-256 or size
-mismatch, or something that is not the signed update — is refused at once and
-no further source is tried: another mirror cannot fix wrong bytes, and trying
-on would turn a refusal into a retry loop.
+mismatch, or something that is not the signed update — or answers with any
+other non-retryable class (such as an HTTP 400 `bad_manifest`) is refused at
+once and no further source is tried: another mirror cannot fix wrong bytes or
+a terminal refusal, and trying on would turn a refusal into a retry loop.
 
 Each attempt of each stage writes one record to
 `%LOCALAPPDATA%\Heffy\update-result.json` through `record_update_result(...)`
@@ -120,7 +127,11 @@ seconds; no URL, key or path from the brain is stored):
 ```
 
 `error_class` is omitted when `ok` is true. `stage` is one of `check`,
-`download`, `verify` or `install`. The panel and Settings show the one
+`download`, `verify` or `install`. A startup verification never overwrites a
+recorded install outcome: it writes its own record at the top level and keeps
+the install outcome (the same fields) under `previous`, and later verification
+attempts carry that `previous` record forward. A new stage other than
+`verify` replaces the whole record. The panel and Settings show the one
 sentence from `message` and one next action: `Retry` for a transient or
 install failure, `Check again` after an ordinary answer, or `Open releases`
 when this copy cannot install updates or the signed update was refused as not

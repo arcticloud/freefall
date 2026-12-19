@@ -10,6 +10,7 @@ no real network.
 
 from __future__ import annotations
 
+import email.utils
 import hashlib
 import json
 import sys
@@ -338,3 +339,138 @@ def test_cli_error_surfaces_the_class_for_the_app(server, key, monkeypatch, caps
     out = json.loads(capsys.readouterr().out)
     assert out["error_class"] == "bad_manifest"
     assert out["status"] == "error"
+
+
+# ------------------------------------- fix round 2: sticky classes, exact deadline
+def test_a_400_from_the_primary_is_sticky_over_a_mirror_503(server, key, tmp_path):
+    """A non-retryable class from any source ends mirror fallback at once: a
+    later mirror's transient failure never replaces the source's 400."""
+    priv, keys = key
+    mirror_url = f"{server.base}/mirror/{NAME}"
+    release(server, priv, mirrors=[mirror_url])
+    (server.root / "mirror").mkdir()
+    (server.root / "mirror" / NAME).write_bytes(DMG)
+    primary = f"/{REPO}/releases/download/v0.3.0/{NAME}"
+    server.script[primary] = [("status", 400)]
+    server.script[f"/mirror/{NAME}"] = [("status", 503)]
+    with pytest.raises(UpdateError, match="GitHub answered 400") as e:
+        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(server, keys))
+    assert e.value.kind == "bad_manifest"
+    assert e.value.retry_after is None
+    assert server.requests.count(primary) == 1
+    assert server.requests.count(f"/mirror/{NAME}") == 0, "the mirror is never tried after a 400"
+
+
+def test_a_400_from_a_mirror_stops_before_a_later_good_mirror(server, key, tmp_path):
+    """A non-transient class from a mirror is sticky too: a later source is
+    never tried, so an already terminal failure cannot become transient."""
+    priv, keys = key
+    mirror1 = f"{server.base}/mirror/{NAME}"
+    mirror2 = f"{server.base}/mirror2/{NAME}"
+    release(server, priv, mirrors=[mirror1, mirror2])
+    (server.root / "mirror").mkdir()
+    (server.root / "mirror" / NAME).write_bytes(DMG)
+    primary = f"/{REPO}/releases/download/v0.3.0/{NAME}"
+    server.script[primary] = [("status", 503)]
+    server.script[f"/mirror/{NAME}"] = [("status", 400)]
+    server.script[f"/mirror2/{NAME}"] = [("bytes", DMG)]
+    with pytest.raises(UpdateError, match="GitHub answered 400") as e:
+        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(server, keys))
+    assert e.value.kind == "bad_manifest"
+    assert server.requests.count(primary) == 1
+    assert server.requests.count(f"/mirror/{NAME}") == 1
+    assert server.requests.count(f"/mirror2/{NAME}") == 0
+
+
+def test_cli_source_400_then_mirror_503_stays_a_terminal_bad_manifest(server, key, monkeypatch, capsys, tmp_path):
+    """End to end through the production CLI: a 400 from the first source
+    followed by a 503 from the mirror surfaces `bad_manifest`, so the app's
+    worker does not retry the source that answered 400."""
+    from heffy import home
+
+    priv, keys = key
+    mirror_url = f"{server.base}/mirror/{NAME}"
+    release(server, priv, mirrors=[mirror_url])
+    (server.root / "mirror").mkdir()
+    (server.root / "mirror" / NAME).write_bytes(DMG)
+    primary = f"/{REPO}/releases/download/v0.3.0/{NAME}"
+    server.script[primary] = [("status", 400)]
+    server.script[f"/mirror/{NAME}"] = [("status", 503)]
+    monkeypatch.setenv(update.TEST_FEED_ENV, server.base)
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
+    monkeypatch.setattr(home, "require_normal_user", lambda: None)
+    code = main(
+        [
+            "update",
+            "download",
+            "--json",
+            "--to",
+            str(tmp_path / "dl"),
+            "--current",
+            "0.2.0",
+            "--platform",
+            "macos-arm64",
+        ]
+    )
+    assert code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["status"] == "error"
+    assert out["error_class"] == "bad_manifest"
+    assert "GitHub answered 400" in out["error"]
+    assert "retry_after" not in out
+    assert server.requests.count(primary) == 1
+    assert server.requests.count(f"/mirror/{NAME}") == 0
+
+
+def test_retry_after_keeps_exact_seconds_and_rounds_http_dates_up(monkeypatch):
+    now = 1_700_000_000.4
+    monkeypatch.setattr(update.time, "time", lambda: now)
+    assert update._parse_retry_after("1.5") == 1.5, "delta-seconds are kept exactly"
+    assert update._parse_retry_after("45") == 45.0
+    assert update._parse_retry_after(email.utils.formatdate(1_700_000_003, usegmt=True)) == 3.0
+    assert update._parse_retry_after(email.utils.formatdate(1_700_000_001, usegmt=True)) == 1.0
+    assert update._parse_retry_after(email.utils.formatdate(1_699_999_999, usegmt=True)) is None
+    assert update._parse_retry_after(None) is None
+    assert update._parse_retry_after("not a date") is None
+
+
+def test_cli_keeps_the_exact_fractional_retry_after(server, key, monkeypatch, capsys):
+    from heffy import home
+
+    priv, keys = key
+    release(server, priv)
+    api = f"/api/repos/{REPO}/releases?per_page=20"
+    server.script[api] = [("status", 429, {"Retry-After": "1.5"})]
+    monkeypatch.setenv(update.TEST_FEED_ENV, server.base)
+    monkeypatch.setenv(update.TEST_KEYS_ENV, str(keys))
+    monkeypatch.setattr(home, "require_normal_user", lambda: None)
+    assert main(["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"]) == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["error_class"] == "rate_limited"
+    assert out["retry_after"] == 1.5, "the exact deadline is not rounded to whole seconds"
+
+
+@pytest.mark.parametrize(
+    ("primary", "mirror", "expected", "kind"),
+    [
+        (("status", 429, {"Retry-After": "45"}), ("status", 503, {"Retry-After": "5"}), 45.0, "rate_limited"),
+        (("status", 503, {"Retry-After": "5"}), ("status", 429, {"Retry-After": "45"}), 45.0, "rate_limited"),
+        (("status", 429, {"Retry-After": "45"}), ("status", 503), 45.0, "rate_limited"),
+        (("status", 429, {"Retry-After": "10"}), ("status", 429, {"Retry-After": "3"}), 10.0, "rate_limited"),
+    ],
+)
+def test_the_latest_retry_after_deadline_wins_across_sources(server, key, tmp_path, primary, mirror, expected, kind):
+    priv, keys = key
+    mirror_url = f"{server.base}/mirror/{NAME}"
+    release(server, priv, mirrors=[mirror_url])
+    (server.root / "mirror").mkdir()
+    (server.root / "mirror" / NAME).write_bytes(DMG)
+    primary_path = f"/{REPO}/releases/download/v0.3.0/{NAME}"
+    server.script[primary_path] = [primary]
+    server.script[f"/mirror/{NAME}"] = [mirror]
+    with pytest.raises(UpdateError) as e:
+        update.download("0.2.0", tmp_path / "dl", "macos-arm64", feed(server, keys))
+    assert e.value.kind == kind
+    assert e.value.retry_after == expected, "an earlier source's later deadline is not discarded"
+    assert server.requests.count(primary_path) == 1
+    assert server.requests.count(f"/mirror/{NAME}") == 1

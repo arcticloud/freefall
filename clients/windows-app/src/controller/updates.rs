@@ -424,7 +424,13 @@ impl Controller {
         self.update_failed(why);
         if waiting && self.upd.staged.is_some() {
             log("update: the waiting update is checked again");
-            self.upd.staged = None;
+            // The fallback verification is its own stage with its own start,
+            // version and attempt count, not the failed download's context.
+            if let Some(s) = self.upd.staged.take() {
+                self.upd.result_version = s.version;
+            }
+            self.upd.result_started = now_unix();
+            self.upd.result_attempts = 0;
             self.upd.phase = Phase::Verifying;
             self.ports.updates.send(UpdateReq::Verify {
                 current: CURRENT.into(),

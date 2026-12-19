@@ -481,7 +481,9 @@ impl UpdateWorker {
                                     &current,
                                     || {
                                         // Every attempt starts from zero: the bar
-                                        // never keeps a previous attempt's lead.
+                                        // never keeps a previous attempt's lead, and
+                                        // the panel is told so a retry resets at once.
+                                        send(UpdateMsg::Progress(0.0));
                                         let mut last = -1.0;
                                         run_for(
                                             installed,
@@ -563,7 +565,6 @@ fn run_update(
 ) -> Outcome {
     let result: Result<Outcome, retry::Failure> = retry::retry(
         |attempt| {
-            let at = retry::now_unix();
             let r = match run() {
                 Ok(out) => match parse(&out, current) {
                     Outcome::Failed(m) => Err(retry::Failure {
@@ -579,6 +580,8 @@ fn run_update(
                     message: e,
                 }),
             };
+            // The record's time is when the attempt ended, not when it began.
+            let at = retry::now_unix();
             let (ok, class, message, version) = match &r {
                 Ok(o) => (true, ErrorClass::Other, outcome_text(o), outcome_version(o)),
                 Err(f) => (false, f.class, f.message.clone(), String::new()),

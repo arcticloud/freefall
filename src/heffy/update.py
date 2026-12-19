@@ -31,6 +31,7 @@ import hashlib
 import http.client
 import ipaddress
 import json
+import math
 import os
 import re
 import ssl
@@ -98,7 +99,7 @@ class UpdateError(Exception):
 
 
 def _parse_retry_after(value: str | None) -> float | None:
-    """Retry-After as seconds: delta-seconds or an HTTP date."""
+    """Retry-After as seconds: exact delta-seconds or an HTTP date rounded up."""
     if not value:
         return None
     text = value.strip()
@@ -111,10 +112,20 @@ def _parse_retry_after(value: str | None) -> float | None:
             return None
         if when is None:
             return None
-        seconds = when.timestamp() - time.time()
+        remaining = when.timestamp() - time.time()
+        if remaining < 0:
+            return None
+        # An HTTP date has whole-second resolution: never wait less than the
+        # deadline it names, so round the remaining time up.
+        seconds = float(math.ceil(remaining))
     if seconds != seconds or seconds < 0:  # NaN or negative
         return None
     return min(seconds, float(1 << 31))
+
+
+# The error classes the app retries; every other class is terminal and a
+# source that answers with one ends mirror fallback at once.
+TRANSIENT_KINDS = frozenset({"offline", "rate_limited", "timeout", "http_server"})
 
 
 # ------------------------------------------------------------------ the feed
@@ -582,19 +593,29 @@ def download(
         if urlsplit(mirror).path.rsplit("/", 1)[-1] == a.name and mirror not in sources:
             sources.append(mirror)
     last: UpdateError | None = None
+    last_deadline: float | None = None
     for source in sources:
         try:
             _download_from(feed, source, a, out_dir, final, timeout, progress, keep_manifest, found)
             return {**found.as_json(current_version, feed), "status": "downloaded", "path": str(final)}
         except UpdateError as exc:
-            # A source sent the wrong bytes (size, SHA-256) or something that
-            # is not the signed update at all: no other source can fix that
-            # — trying on would only hand a refusal a second time and make a
-            # retry loop look legitimate. Only a source that could not be
-            # reached lets the next one be tried.
-            if exc.kind in ("hash_mismatch", "size_mismatch", "bad_signature"):
+            # A failure a retry cannot fix (wrong bytes, wrong size, a bad
+            # signature, an HTTP 400, a bad manifest) is terminal: no later
+            # source is tried and a later mirror's transient error never
+            # replaces its class. Only a source that could not be reached lets
+            # the next one be tried.
+            if exc.kind not in TRANSIENT_KINDS:
                 raise
-            last = exc
+            # Across sources the latest Retry-After deadline wins: a later
+            # transient answer without a deadline never discards an earlier
+            # source's longer wait.
+            deadline = None if exc.retry_after is None else time.time() + exc.retry_after
+            if last is None:
+                last, last_deadline = exc, deadline
+            elif deadline is not None and (last_deadline is None or deadline > last_deadline):
+                last, last_deadline = exc, deadline
+            elif deadline is None and last_deadline is None:
+                last = exc
     assert last is not None
     raise last
 
@@ -826,7 +847,10 @@ def cmd_update(args) -> int:
             "releases_url": Feed().releases_page,
         }
         if exc.retry_after is not None:
-            out["retry_after"] = int(round(exc.retry_after))
+            # Exact seconds: whole numbers stay whole, a fractional deadline is
+            # kept as it is so the app never wakes before the server's time.
+            ra = exc.retry_after
+            out["retry_after"] = int(ra) if float(ra).is_integer() else ra
     if as_json:
         print(json.dumps(out, sort_keys=True))
     else:
