@@ -759,6 +759,7 @@ impl Controller {
         let mut settings_ask = None;
         let stored = ports.keys.safety_read();
         let had_protected_copy = matches!(stored, crate::seal::Stored::Found(_));
+        let protected_copy_read = matches!(&stored, crate::seal::Stored::Found(json) if serde_json::from_str::<crate::seal::Safety>(json).is_ok());
         let mut settings = match crate::seal::start(&file_settings, exists, stored) {
             crate::seal::Start::Use { settings, write, notice } => {
                 if write {
@@ -834,20 +835,25 @@ impl Controller {
                 }
             }
         }
-        // 0.2.5: Heffy does the task by default; an existing profile that
-        // finished setup is moved once (its earlier setup is the consent).
+        // 0.2.5: Heffy does the task by default; an existing profile on the
+        // 0.2.4 default (Background, no app) is moved once. Only a profile
+        // whose protected copy was read counts, and the file follows only
+        // after the protected copy was written.
         if settings_ask.is_none()
+            && protected_copy_read
             && let Some(moved) = crate::seal::acting_default(&settings)
         {
-            if moved.mode != settings.mode {
-                log("settings: Heffy acts by default now: the mode moved to Drive");
-            }
-            settings = moved;
-            if let Err(e) = ports.keys.safety_write(&settings) {
-                log(&format!("settings: the protected copy was not written: {}", applog::kind(&e)));
-            }
-            if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
-                log(&format!("settings: {e}"));
+            match ports.keys.safety_write(&moved) {
+                Ok(()) => {
+                    if moved.mode != settings.mode {
+                        log("settings: Heffy acts by default now: the mode moved to Drive");
+                    }
+                    settings = moved;
+                    if exists && let Err(e) = crate::settings::save_to(&ports.data_dir, &settings) {
+                        log(&format!("settings: {e}"));
+                    }
+                }
+                Err(e) => log(&format!("settings: the protected copy was not written: {}", applog::kind(&e))),
             }
         }
         // S10: history and memory stay on this PC; an older version kept
@@ -2283,28 +2289,43 @@ impl Controller {
             self.notice(format!("Unknown start mode {mode:?}"));
             return;
         }
-        let was = self.settings.mode.clone();
-        let mut consented = false;
-        if mode == "drive" && !self.settings.drive_consent {
-            if self.busy() {
-                self.refuse("Drive mode");
+        if mode == "drive" {
+            if !self.allow_acting() {
                 return;
             }
-            self.settings.drive_consent = true;
-            consented = true;
-        }
-        self.set_mode(mode);
-        if self.settings.mode == mode && was == mode && consented {
-            // The mode was already Drive (a new install starts in it): only
-            // the consent changed, which still needs saving and a new session.
-            self.persist();
-            self.reconnect_if_running();
+        } else {
+            self.set_mode(mode);
         }
         if self.settings.mode == mode && !self.settings.start_mode_chosen {
             self.settings.start_mode_chosen = true;
             self.persist();
         }
         log(&format!("setup: starts in {mode}"));
+    }
+
+    /// The person's own OK to let Heffy do the task on the whole screen
+    /// (setup, "Do it" in the panel, "Do it for real"): Drive and its consent,
+    /// saved, and a new session when either changed. False when the agent is
+    /// acting (it waits, as every safety setting does).
+    fn allow_acting(&mut self) -> bool {
+        if self.busy() && (self.settings.mode != "drive" || !self.settings.drive_consent) {
+            self.refuse("Drive mode");
+            return false;
+        }
+        let changed = self.settings.mode != "drive" || !self.settings.drive_consent || !self.settings.start_mode_chosen;
+        self.settings.drive_consent = true;
+        self.settings.mode = "drive".into();
+        self.settings.start_mode_chosen = true;
+        if changed {
+            self.view.dry_run = None;
+            self.view.opened = None;
+            self.work_in = None;
+            self.persist();
+            if self.session.is_some() || self.conn != Conn::Off {
+                self.connect();
+            }
+        }
+        true
     }
 
     fn background_hint(&self) -> Option<String> {
@@ -2324,14 +2345,11 @@ impl Controller {
             self.background_requested = false;
             let by_click = std::mem::take(&mut self.background_by_click);
             if matches!(self.settings.mode.as_str(), "dry-run" | "guide") {
-                if by_click || self.settings.drive_consent {
+                if (by_click || self.settings.drive_consent) && self.allow_acting() {
                     // The person's own click on "Do it" is the OK Drive needs;
                     // speech alone never gives it.
-                    self.settings.drive_consent = true;
-                    self.set_mode("drive");
-                    self.persist();
                     self.notice("I do the tasks you ask for now. I still ask before deleting, sending, paying, passwords, settings, installing or running commands.");
-                } else {
+                } else if !by_click && !self.settings.drive_consent {
                     self.set_mode("background");
                     self.notice(if private_app(&self.settings).is_some() {
                         "I can now work in the app you shared. I still ask before risky steps."
@@ -2364,13 +2382,10 @@ impl Controller {
             return;
         }
         self.view.dry_run = None;
-        // The person's own click on "Do it for real" is the consent Drive needs.
-        self.settings.drive_consent = true;
-        self.set_mode("drive");
-        if self.settings.mode != "drive" {
+        // The person's own click on "Do it for real" is the OK Drive needs.
+        if !self.allow_acting() {
             return;
         }
-        self.persist();
         log("run for real: Drive, the same request again");
         self.trace("run_for_real".into());
         if self.dry_run_user {

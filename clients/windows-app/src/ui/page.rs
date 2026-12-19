@@ -1319,7 +1319,7 @@ mod tests {
         assert!(ready.contains("if (r.mode === 'launch') return ask + 'I open it, and Work in Notepad in the panel lets me act inside it.';"));
         assert!(ready.contains("if (r.mode === 'dry-run') return ask + 'I can open it for you. For other tasks, I’ll show what I would do.';"));
         assert!(ready.contains("if (r.mode === 'background') return 'In ' + app"));
-        assert!(JS.contains("lede: () => readyLine(S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
+        assert!(JS.contains("lede: () => readyLine(S().mode === 'drive' ? { ...S(), drive_consent: true } : S(), (V.ui && V.ui.talk) || fmtShortcut(S().talk_shortcut)),"));
         // The panel's last outcome: the controller's line, and its one button
         // only from a real click once the line has been seen, with the names
         // the controller and the shell read.

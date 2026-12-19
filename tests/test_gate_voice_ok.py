@@ -1,5 +1,5 @@
-"""0.2.5: the gate certifies a spoken yes for a question about deleting or
-sending, and leaves payment, purchases and passwords a physical click."""
+"""0.2.5: a spoken yes may answer every question the gate asks, except typing
+into a known password field (a click). A request that only looks starts at once."""
 
 import asyncio
 
@@ -8,7 +8,7 @@ import pytest
 from brain_host import as_brain_host
 from heffy.commands import parse_line
 from heffy.decide.fake import FakeDecider
-from heffy.decide.local import payment_or_secret
+from heffy.decide.local import harmless_lead
 from heffy.safety.gate import SafetyGate
 
 
@@ -20,46 +20,39 @@ def _host(monkeypatch):
 @pytest.mark.parametrize(
     "text,expected",
     [
-        ("pay the invoice", True),
-        ("Buy it now", True),
-        ("enter the password", True),
-        ("Sign in", True),
-        ("card number", True),
-        ("оплатить заказ", True),
-        ("введи пароль", True),
-        ("付款", True),
-        ("delete the report", False),
+        ("open the password manager", True),
+        ("show me how to delete a file", True),
+        ("Открой, пожалуйста, Майкрософт Эдж", True),
+        ("how do I pay my bills", True),
+        ("Show and explain how to delete files", True),
+        ("Show me how to delete a file, safely", True),
+        ("Open Password Manager and Calculator", True),
+        ("open the bank and pay the bill", False),
+        ("delete the old report", False),
         ("send the email to Anna", False),
-        ("open the browser", False),
-        ("remove the old file", False),
-        ("the spending report", False),
+        ("pay the bill", False),
     ],
 )
-def test_payment_or_secret(text, expected):
-    assert payment_or_secret(text) is expected
+def test_a_request_that_only_looks_starts_at_once(text, expected):
+    assert harmless_lead(text) is expected
 
 
-def voice_ok(line, request, under="", reason="risk 0.9 >= 0.6"):
-    gate = SafetyGate(FakeDecider({"risk": 4}), platform="windows", request=request)
-    return gate.voice_safe(parse_line(line), under, [], reason)
-
-
-def test_deleting_and_sending_may_be_answered_aloud():
-    assert voice_ok("click 10 10", "delete the old report", under='button "Delete selected"')
-    assert voice_ok("click 10 10", "mail Anna the file", under='button "Send"')
-
-
-def test_payment_and_passwords_stay_a_click():
-    assert not voice_ok("click 10 10", "buy the book", under='button "Place your order"')
-    assert not voice_ok("click 10 10", "open the shop", under='button "Pay now"')
-    assert not voice_ok("type \"hunter2\"", "log in to the bank")
-    assert not voice_ok("click 10 10", "open my mail", under='button "Sign in"')
-
-
-def test_the_verdict_carries_the_flag():
+def assess(line, targets, risk=0):
     async def run():
-        gate = SafetyGate(FakeDecider({"risk": 4}), platform="windows", request="delete the old report")
-        return await gate.assess(parse_line("click 10 10"), under='button "Delete selected"', targets=[])
+        gate = SafetyGate(FakeDecider({"risk": risk}), platform="windows", request="fill in the form")
+        return await gate.assess(parse_line(line), under="", targets=targets)
 
-    v = asyncio.run(run())
-    assert v.action == "confirm" and v.voice_ok is True
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("el", [{"role": "AXSecureTextField", "title": "Field"}, {"role": "securefield", "title": "Field"}])
+def test_typing_into_a_password_field_asks_and_is_a_click(el):
+    v = assess('type "1234"', [el])
+    assert v.action == "confirm" and v.secret is True
+
+
+def test_typing_into_an_ordinary_field_and_a_delete_question_may_be_answered_aloud():
+    v = assess('type "hello"', [{"role": "AXTextField", "title": "Search"}])
+    assert v.action == "allow"
+    v = assess("click 10 10", [{"role": "AXButton", "title": "Delete selected"}])
+    assert v.action == "confirm" and v.secret is False

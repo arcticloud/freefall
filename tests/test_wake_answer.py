@@ -236,34 +236,6 @@ def test_an_ordinary_question_allows_a_spoken_answer(monkeypatch, text):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("text", ["pay for the order", "type my password", "оплати заказ картой"])
-def test_payment_and_password_questions_are_click_only(monkeypatch, text):
-    async def run():
-        s, ws = await new_session(monkeypatch)
-        await start_wake(s)
-        stub_stt(monkeypatch, "да")
-        started = []
-        async def start(text, **kw):
-            started.append((text, kw))
-
-        monkeypatch.setattr(s, "start", start)
-        task = asyncio.create_task(s.wake_ask(text, "playing"))
-        await settle()
-        (q,) = asks(ws.events)
-        assert q["voice"] is False
-        await say(ws, s, {"confirm_id": q["confirm_id"], "ready": True, "sound": "silent"})
-        await answer_audio(s)
-        await asyncio.sleep(0.05)
-        assert not done(ws.events) and not started
-        await s.receive(
-            json.dumps({"type": "confirm.reply", "data": {"confirm_id": q["confirm_id"], "approved": True}})
-        )
-        await asyncio.wait_for(task, 2)
-        assert started == [(text, {"origin": "wake"})]
-
-    asyncio.run(run())
-
-
 def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_question(monkeypatch):
     async def asked(raw, verdict):
         s, ws = await new_session(monkeypatch)
@@ -281,39 +253,25 @@ def test_a_command_confirmation_is_voice_only_for_an_explicit_safe_question(monk
         return data
 
     async def run():
-        # The old bug: a high risk confirmation with a neutral physical line
-        # was allowed by voice because the reason was not in summary + raw.
-        d = await asked("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6", 0.9))
-        assert d["voice"] is False
-        # Unknown risk (no score) also needs a click.
-        d = await asked("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6"))
-        assert d["voice"] is False
-        # Structural rules (deletes:, sends:) are click-only.
-        for raw, reason in [
-            ("press cmd+delete", "deletes: cmd+delete"),
-            ("press return", "sends: return"),
-            ("type \"send email\"", "sends: return"),
-            ("press delete", "deletes: delete"),
+        # 0.2.5: a spoken yes may answer a question about a step, whatever its
+        # score or rule (deleting, sending, paying, a terminal Return): the step
+        # asks only when it is dangerous, and the person's own voice is enough.
+        for raw, verdict in [
+            ("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6", 0.9)),
+            ("click 10 10", Verdict("confirm", "risk 0.9 >= 0.6")),
+            ("press cmd+delete", Verdict("confirm", "deletes: cmd+delete")),
+            ("press return", Verdict("confirm", "sends: return")),
+            ("press return", Verdict("confirm", "runs: x", risk=0.9, runs="runs: x")),
+            ("click 10 10", Verdict("confirm", "ordinary step", risk=0.2)),
         ]:
-            d = await asked(raw, Verdict("confirm", reason))
-            assert d["voice"] is False, (raw, reason, d)
-        # An explicit safe, known low-risk category may use voice.
-        d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.2, voice_ok=True))
-        assert d["voice"] is True
-        # 0.2.5: a high score (deleting, sending) may be answered aloud too,
-        # when the gate certified the category; the gate leaves payment and
-        # passwords out (test_gate_voice_ok.py).
-        d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.9, voice_ok=True))
-        assert d["voice"] is True
-        # A rule that runs a line or a terminal Return is a click, whatever the flag.
-        d = await asked("press return", Verdict("confirm", "runs: x", risk=0.9, voice_ok=True, runs="runs: x"))
+            d = await asked(raw, verdict)
+            assert d["voice"] is True, (raw, verdict, d)
+        # Typing into a password field stays a physical click.
+        d = await asked("click 10 10", Verdict("confirm", "ordinary step", risk=0.9, secret=True))
         assert d["voice"] is False
-        # A question with whole text for reading (detail) is click-only even
-        # when its category is otherwise safe.
+        # A question with whole text for reading (detail) is click-only.
         long_text = "word " * 160
-        d = await asked(
-            f'type "{long_text}"', Verdict("confirm", "ordinary step", risk=0.2, voice_ok=True)
-        )
+        d = await asked(f'type "{long_text}"', Verdict("confirm", "ordinary step", risk=0.2))
         assert "detail" in d and d["voice"] is False
 
     asyncio.run(run())
