@@ -129,7 +129,7 @@ def test_malformed_decider_reply_asks_instead_of_running():
             raise MalformedDecision("bad reply")
 
     gate = SafetyGate(Malformed(), platform="macos")
-    v = asyncio.run(gate.check(parse_line("click 10 10"), None, "Task: open notes"))
+    v = asyncio.run(gate.check(parse_line("click 10 10"), None, "Task: delete the old notes"))
     assert v.action == "confirm"
     assert "malformed reply" in v.backend and "no risk answer" in v.backend
 
