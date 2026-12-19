@@ -1620,7 +1620,7 @@ mod tests {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x100000001b3);
         }
-        assert_eq!((rows.len(), h), (87, 0x4f07328201ad6a3f), "snapshot: 87 rows");
+        assert_eq!((rows.len(), h), (87, 0x5211112a4de92299), "snapshot: 87 rows");
         // Every row says what the person reads in one plain sentence ending
         // in a period, and gives a specific action id or none.
         for row in &rows {

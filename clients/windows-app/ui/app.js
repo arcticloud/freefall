@@ -990,7 +990,7 @@
     { "re": "^Speech recognized\\. Task did not start\\.$", "text": "Heffy heard you, but the task did not start.", "action": null },
     { "re": "^Heard stop\\. Could not stop the task\\.$", "text": "Heffy heard \u201cstop,\u201d but could not stop the task.", "action": "stop", "label": "Stop task" },
     { "re": "^(Too long \\(|Over \\d+ s\\.|That was \\d+ s of speech)", "text": "That was too long. Say it in shorter parts.", "action": null },
-    { "re": "^Still transcribing, try again\\.?$|^Heffy is still finishing the last request\\.?$", "text": "Heffy is still finishing the last request. Try again in a moment.", "action": null },
+    { "re": "^Still transcribing, try again\\.?$|^Heffy is still finishing that request\\.?$", "text": "Heffy is still finishing that request. Try again in a moment.", "action": null },
     { "re": "^No audio: hold the talk keys\\.?$|^Hold the talk keys while you speak\\.?$", "text": "Hold the talk keys while you speak.", "action": null },
     { "re": "^Private mode inserts only into the shared app", "text": "Heffy can only type into the app you shared.", "action": "settings:general:app", "label": "Pick the app" },
     { "re": "^\u201c.*\u201d did not run: (.+)$", "text": "Heffy could not run that request: $1.", "action": null },

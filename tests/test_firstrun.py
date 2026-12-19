@@ -368,7 +368,7 @@ def test_scripted_model_never_acts_outside_dry_run(mode):
                     assert ev["type"] != "computer.commands", ev
                     if ev["type"] == "error":
                         assert ev["data"]["code"] == "dry_run_only", ev
-                        assert "dry-run only" in ev["data"]["message"]
+                        assert "Demo model only shows what it would do" in ev["data"]["message"]
                         break
             # The MCP/control path and a per-task provider override are refused too.
             with pytest.raises(DryRunOnly):
@@ -412,7 +412,7 @@ def test_serve_explains_a_busy_port_on_any_platform(monkeypatch, capsys):
 
 def test_cli_refuses_live_with_scripted_model(capsys):
     assert main(["run", "--live", "--yes-live", "--provider", "fake:demo", "--text", "hi", "--no-tap"]) == 2
-    assert "dry-run only" in capsys.readouterr().out
+    assert "Demo model only shows what it would do" in capsys.readouterr().out
 
 
 def test_cli_live_without_a_terminal_aborts_cleanly(monkeypatch, capsys):

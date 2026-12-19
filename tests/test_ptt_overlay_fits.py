@@ -204,4 +204,4 @@ def test_no_speech_empty_busy_and_too_long_fit(monkeypatch):
     assert messages[0] == "Hold the talk keys while you speak."
     assert messages[1] == "Over 120 s. Say it in parts."
     assert all(0 < len(m) <= LIMIT for m in messages), messages
-    assert len("Heffy is still finishing the last request.") <= LIMIT  # audio_busy (test_issue264_ptt)
+    assert len("Heffy is still finishing that request.") <= LIMIT  # audio_busy (test_issue264_ptt)

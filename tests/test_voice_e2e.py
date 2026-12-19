@@ -373,9 +373,9 @@ def test_cloud_speech_names_openai_and_sends_the_audio_once(offline, monkeypatch
 
     async def body(c, created, planner):
         assert created["voice_local"] is False
-        await c.speak("silence")  # never sent
-        await c.wait(lambda e: e["type"] == "error")
-        assert posts == []
+        await c.speak("silence")  # never sent, and no error banner: Heffy keeps listening
+        await c.settle()
+        assert posts == [] and c.of("error") == []
         await c.speak("en_open_type")
         await c.wait(finished, 10)
         assert c.of("task.updated")[0]["title"] == RECORDED["en_open_type"]

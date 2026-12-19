@@ -820,7 +820,7 @@ class Session(WakeListening):
                 # second utterance can end while the first is transcribing.
                 if self.transcription and not self.transcription.done():
                     self.drop_audio()  # never prepend it to the next utterance
-                    await self.emit("error", code="audio_busy", message="Heffy is still finishing the last request.")
+                    await self.emit("error", code="audio_busy", message="Heffy is still finishing that request.")
                     return
                 if not self.audio:
                     await self.emit("error", code="audio_empty", message="Hold the talk keys while you speak.")
