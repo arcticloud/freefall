@@ -119,9 +119,14 @@ async def run_case(case: Case, monkeypatch, timeout: float = 20.0) -> tuple[Fake
                     try:
                         raw = await asyncio.wait_for(ws.recv(), 0.05)
                     except TimeoutError:
-                        if s.job.done():
+                        if not s.job.done():
+                            continue
+                        # The task is done, but its last task.updated can still
+                        # be in flight: one more read before going home.
+                        try:
+                            raw = await asyncio.wait_for(ws.recv(), 0.1)
+                        except TimeoutError:
                             return
-                        continue
                     if isinstance(raw, bytes):
                         continue
                     event = json.loads(raw)
