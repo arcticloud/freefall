@@ -14,7 +14,8 @@
   // The model step: picking the ChatGPT plan, signing in, forgetting a
   // server, and a check that carries a key or switches the model.
   const GUARDED = new Set(['save_settings', 'save_key', 'delete_key', 'set_mode', 'accept_disclosure',
-    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates', 'repair_home_access', 'export_diagnostics']);
+    'use_subscription', 'connect_login', 'remove_custom', 'wake_setup', 'check_stt', 'restart_to_update', 'update_notice', 'check_updates', 'repair_home_access',
+    /* 026-L6-diag-ui start */ 'export_diagnostics' /* 026-L6-diag-ui end */]);
   const guarded = (o) => GUARDED.has(o.type) || (o.type === 'connect_check' && (o.ping !== false || !!o.key));
   const byPerson = () => { const e = window.event; return !!(e && e.isTrusted); };
   const post = (o) => { if (WV) WV.postMessage(o); else console.log('->', JSON.stringify(o)); };
