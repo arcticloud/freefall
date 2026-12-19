@@ -2183,13 +2183,15 @@ fn a_huge_answer_is_clamped_where_it_is_stored() {
     let mut h = Harness::connected(accepted());
     h.event(task(1, "active", "write"));
     h.event(SessionEvent::Say(format!("{}{}", "\u{0436}".repeat(500_000), "end")));
+    // 026-B5 review, finding 9: the model's words are the answer when the
+    // task ends with them; the card shows then, clamped where it is stored.
+    h.event(task(1, "done", "write"));
     let a = h.ctl.view().answer.clone().unwrap();
     assert!(a.chars().count() <= MAX_ANSWER_CHARS);
     assert!(a.starts_with("\u{0436}\u{0436}"));
     assert!(a.contains("500003 characters") || a.contains("characters not shown"), "{}", &a[a.len() - 60..]);
     assert_eq!(clamp_answer(&a), a, "clamping twice changes nothing");
     assert_eq!(clamp_answer("short"), "short");
-    h.event(task(1, "done", "write"));
     h.ctl.flush_history();
     let hist = crate::history::History::load_from(&h.local);
     assert!(hist.items()[0].answer.as_ref().unwrap().chars().count() <= MAX_ANSWER_CHARS);

@@ -364,6 +364,12 @@ pub struct Controller {
     followup_silence: Duration,
     /// The session the current follow-up answer window belongs to.
     followup_serial: u64,
+    /// The model's last plain words that may yet become the answer card: a
+    /// say while working is progress until the task ends with it (026-B5
+    /// review, finding 9). A later command or a new task makes it progress
+    /// for good; the task ending with it as the last word makes it the
+    /// answer (the model delivered its text to the person).
+    pending_answer: Option<String>,
     // 026-B5 end
     live_on: bool,
     wants_live: bool,
@@ -1018,6 +1024,7 @@ impl Controller {
             followup_wait: FOLLOWUP_WAIT,
             followup_silence: FOLLOWUP_SILENCE,
             followup_serial: 0,
+            pending_answer: None,
             // 026-B5 end
             live_on: false,
             wants_live: false,
@@ -4107,8 +4114,12 @@ impl Controller {
                     self.view.answer = Some(t.clone());
                     self.view.answer_local = own;
                 } else {
+                    // A model line while working: progress until the task
+                    // ends with it as the last word (then it is the model's
+                    // delivered text, and the card appears).
                     self.trace("say:progress".into());
                     self.view.answer = None;
+                    self.pending_answer = Some(t.clone());
                 }
                 self.overlay(OverlayCmd::Say { text: t.clone() });
                 if let Some(id) = self.active_task.clone()
@@ -4134,6 +4145,9 @@ impl Controller {
             SessionEvent::Task(t) => self.task_updated(t),
             SessionEvent::Command { cmd, at, .. } => {
                 self.trace(format!("command:{}", cmd.cmd_id));
+                // 026-B5 review, finding 9: the task went on working after
+                // the model spoke: its words were progress, not the answer.
+                self.pending_answer = None;
                 if let Some([x, y]) = at {
                     self.overlay(OverlayCmd::Point { x, y });
                 }
@@ -4368,6 +4382,7 @@ impl Controller {
                 // listening at once; the microphone closes and whatever was
                 // recorded is discarded (the brain discards its copy too).
                 self.cancel_followup("stopped");
+                self.pending_answer = None;
                 self.ports.speech.stop();
                 self.buddy(BuddyState::Paused, Some("Stopped".into()));
             }
@@ -4530,6 +4545,7 @@ impl Controller {
             self.open_tasks.remove(&key);
         }
         if t.state == "active" {
+            self.pending_answer = None; // 026-B5 review, finding 9
             if self.view.dry_run.as_ref().is_some_and(|d| d.task_id != key) {
                 self.view.dry_run = None;
             }
@@ -4615,6 +4631,12 @@ impl Controller {
                 button,
             });
             pill = Some(cap(&format!("Opened {name}"), 40));
+        }
+        if let (Some(said), true) = (self.pending_answer.take(), t.state == "done") {
+            // 026-B5 review, finding 9: the task ended and the model's last
+            // words were its reply to the person: that is the answer card.
+            self.view.answer = Some(said);
+            self.view.answer_local = false;
         }
         if t.state == "done" && self.view.buddy != BuddyState::Error && self.followup.is_none() { // 026-B5: keep Listening for the answer
             self.buddy(BuddyState::Done, pill.or_else(|| preview.then(|| {
