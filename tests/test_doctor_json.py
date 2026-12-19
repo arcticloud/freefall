@@ -59,7 +59,8 @@ def test_the_schema_is_stable():
     json.dumps(r)  # plain JSON
 
 
-def test_a_ready_app_is_ok_with_nothing_to_fix():
+def test_a_ready_app_is_ok_with_nothing_to_fix(monkeypatch):
+    monkeypatch.setattr(doctor_report.sys, "platform", "win32")
     r = build(health())
     assert r["ok"] is True and r["fixes"] == []
     assert {n: c["status"] for n, c in r["checks"].items()} == {
@@ -74,7 +75,8 @@ def test_a_ready_app_is_ok_with_nothing_to_fix():
     assert "never leaves" in r["checks"]["speech"]["detail"]
 
 
-def test_no_brain_says_start_the_app_once():
+def test_no_brain_says_start_the_app_once(monkeypatch):
+    monkeypatch.setattr(doctor_report.sys, "platform", "win32")
     r = build(None)
     assert r["ok"] is False
     assert r["checks"]["brain"]["status"] == "not_running"
@@ -393,7 +395,6 @@ def test_vllm_model_names_with_image_or_audio_in_them_are_listed(monkeypatch):
 def test_a_model_that_cannot_see_images_is_not_ready():
     """The list says the selected model takes no images: Heffy sends the screen (G6)."""
     import asyncio
-    import functools
 
     import httpx
 
@@ -415,6 +416,6 @@ def test_a_model_that_cannot_see_images_is_not_ready():
         result = asyncio.run(brain.check_model(session, run=lambda _c, _s: dict(answer, models=list(answer["models"]))))
         report = build(
             health(provider=spec, provider_key="present", model_check=result),
-            check=lambda _p: {"value": result},
+            check=lambda _p, _result=result: {"value": _result},
         )
         assert report["checks"]["model"]["status"] == want, (model, report["checks"]["model"])
