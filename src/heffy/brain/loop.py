@@ -2079,7 +2079,7 @@ class Brain:
         begin = getattr(self.executor, "begin_step", None)
         if begin is None or cmd.verb not in MUTATING:
             return False
-        step_id = begin(cmd, frame.seq)
+        step_id = begin(cmd, frame.seq, frame)
         if step_id is None:
             return False  # a direct call outside any task: no ids, no ledger
         state = self.executor.steps.get(step_id)

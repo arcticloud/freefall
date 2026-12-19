@@ -5969,6 +5969,50 @@ mod ledger_e2e {
     }
 
     #[test]
+    fn two_element_insertions_with_different_text_both_run_once() {
+        use heffy_client_core::backend::AxAction;
+        let (mut c, mut brain, h) = session();
+        *h.tree.borrow_mut() = vec![AxNode {
+            role: "field".into(),
+            title: Some("Name".into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [10, 10, 100, 20],
+            ..Default::default()
+        }];
+        let table = capture_table(&mut brain, &mut c);
+        let insert = |step_id: &str, cmd_id: &str, text: &str| {
+            json!({
+                "cmd_id": cmd_id, "line": format!("type #1 \"{text}\""), "frame_seq": 1, "mode": "background",
+                "task_id": "7", "step_id": step_id, "retry": false,
+                "element": {"table": table, "n": 1},
+            })
+        };
+        let r = results(&mut brain, &mut c, json!([insert("s1", "c1", "Ann")]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(r[0]["observed"]["via"], json!("ax-insert"));
+        let r = results(&mut brain, &mut c, json!([insert("s2", "c2", "Bob")]));
+        assert_eq!(r[0]["ok"], json!(true), "{:?}", r[0]);
+        assert_eq!(r[0]["observed"]["via"], json!("ax-insert"));
+        let inserts: Vec<String> = h
+            .acted
+            .borrow()
+            .iter()
+            .filter_map(|(_, a)| match a {
+                AxAction::Insert(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inserts, ["Ann", "Bob"], "both different texts were inserted once");
+        // Replaying either step answers already_applied and inserts nothing.
+        let r = results(&mut brain, &mut c, json!([insert("s1", "c3", "Ann")]));
+        assert_eq!(r[0]["observed"]["status"], json!("already_applied"), "{:?}", r[0]);
+        let r = results(&mut brain, &mut c, json!([insert("s2", "c4", "Bob")]));
+        assert_eq!(r[0]["observed"]["status"], json!("already_applied"), "{:?}", r[0]);
+        assert_eq!(h.acted.borrow().len(), 2, "neither insertion repeats");
+    }
+
+    #[test]
     fn a_finished_task_retires_its_records() {
         let dir = crate::settings::temp_dir("ledger-e2e");
         let path = dir.join("ledger.json");

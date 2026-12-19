@@ -2547,6 +2547,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_partially_applied_typed_text_is_never_a_retryable_failure() {
+        // The Windows typing watch stops on a held modifier between typed
+        // characters: a prefix is already on screen, so the result is a
+        // partial application (Uncertain), never a no-effect failure a
+        // retry could repeat.
+        let err = "partially_applied: typing stopped after a prefix was posted: bad_command: release Shift";
+        assert!(!failure_is_no_effect(err));
+        assert_eq!(ledger_outcome::<()>(&Err(err.into())), LedgerOutcome::Uncertain);
+        assert_eq!(ledger_outcome::<()>(&Err("bad_command: release Shift".into())), LedgerOutcome::Failed);
+    }
+
+    #[test]
     fn wake_detections_keep_to_the_rate() {
         let mut hits = VecDeque::new();
         let t0 = Instant::now();

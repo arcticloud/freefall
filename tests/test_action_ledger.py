@@ -30,6 +30,7 @@ from heffy.brain.loop import action_key
 from heffy.commands import MUTATING, parse_line
 from heffy.providers.fake import FakeProvider
 from heffy.server.dispatch import RECOVERY_HINTS, WireSink, recoverable
+from heffy.types import Frame
 
 from brain_host import as_brain_host
 from test_server import client, frame, send
@@ -101,13 +102,65 @@ def test_uncertain_keeps_its_id_on_the_old_frame_and_needs_a_fresh_capture():
     sid = w.begin_step(click, 17)
     w.steps[sid] = "uncertain"
     w.uncertain_after_seq = 17
+    w.uncertain_after_t = 100.0
+    w.uncertain_after_client_t = None
     # Same/pre-action frame: the unresolved id stays, so the line is skipped.
     w.begin_turn(17)
     assert w.begin_step(click, 17) == sid
     assert w.steps[sid] == "uncertain"
-    # A fresh capture makes a deliberate repeat a new step.
+    # A buffered frame captured BEFORE the dispatch, even with a newer seq,
+    # never unlocks a repeat.
+    buffered = Frame(b"\xff\xd8jpeg", 64, 40, 99.0)
+    buffered.seq = 18
+    assert w.begin_step(click, 18, buffered) == sid
+    assert w.steps[sid] == "uncertain"
+    # A frame captured after the dispatch makes a deliberate repeat a new step.
+    fresh = Frame(b"\xff\xd8jpeg", 64, 40, 100.5)
+    fresh.seq = 19
     w.begin_turn(18)
-    assert w.begin_step(click, 18) != sid
+    assert w.begin_step(click, 19, fresh) != sid
+
+
+def test_uncertain_recovery_waits_for_a_capture_after_dispatch_not_an_older_buffered_frame(monkeypatch):
+    # The ring holds an older frame captured before the dispatch, arriving
+    # with a newer sequence: it must not unlock recovery or a repeat.
+    from heffy.clock import ActionTiming
+
+    as_brain_host(monkeypatch, "macos")
+
+    async def run():
+        async with client("background", **app_create()) as (ws, s):
+            s.current = 1
+            b = s.brain(planning=True)
+            b.task = "do it"
+            b.cfg.app_response_timeout_s = 1.0
+            f = s.ring.newest()
+
+            async def fake_request(key, kind, timeout, **data):
+                if kind == "computer.commands":
+                    return {"ok": True, "at": 1.0, "observed": {"via": "ledger", "status": "uncertain"}}
+                return None
+
+            s.request = fake_request
+            click = cmd("click 4 6")
+            timing = ActionTiming(1, 1, "click 4 6", f.t, 0, 0, 0, 0)
+            work = asyncio.create_task(b._dispatch(click, timing, f))
+            await asyncio.sleep(0.05)
+            assert not work.done(), "recovery waits for a frame captured after the dispatch"
+            # A buffered older frame (captured before the dispatch) arrives
+            # later with a newer sequence: it must not unlock recovery.
+            s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, f.t))
+            await asyncio.sleep(0.15)
+            assert not work.done(), "an older buffered frame never unlocks a repeat"
+            assert "unknown outcome" not in "\n".join(b.feedback)
+            # Only a frame captured after the dispatch unlocks it.
+            await asyncio.sleep(0.02)
+            s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now()))
+            await asyncio.wait_for(work, 2)
+            text = "\n".join(b.feedback)
+            assert "unknown outcome" in text and "did not run" not in text, text
+
+    asyncio.run(run())
 
 
 def test_authored_routine_steps_each_get_their_own_id():
@@ -118,6 +171,9 @@ def test_authored_routine_steps_each_get_their_own_id():
     second = cmd("scroll 640 360 0 3")
     one = w.begin_step(first, 17)
     w.steps[one] = "applied"
+    # Even when a planner continuation left this id held for already_applied,
+    # an authored step never reuses it: the second scroll gets its own id.
+    w.held_step_id = one
     two = w.begin_step(second, 18)
     assert one != two and second.step_id == two
     # The same holds for the wire task channel: both reach the wire.
@@ -141,6 +197,33 @@ def test_el_type_with_different_text_makes_distinct_steps():
     two = w.begin_step(b, 17)
     assert one != two
     assert w.steps[one] == "planned" and w.steps[two] == "planned"
+
+
+def test_two_element_insertions_with_different_text_are_both_sent_and_run_once(monkeypatch):
+    # End to end: the planner emits two insertions into the same field with
+    # different text; the keys differ, both lines reach the client with
+    # distinct step ids and both are inserted exactly once.
+    as_brain_host(monkeypatch, "macos")
+    send_script(monkeypatch, Scripted(['type #1 "Ann"\ntype #1 "Bob"\n', 'done "ok"']))
+    field = dict(n=1, role="AXTextField", placeholder="Name", id="name-field", x=4, y=10, w=80, h=16)
+    payload = dict(table="t1", frame_seq=17, frame=[128, 96], elements=[field])
+
+    async def run():
+        create = app_create()
+        create["capabilities"] = ["ax.query", "ax.elements"]
+        async with client("background", **create) as (ws, s):
+            await send(ws, "ax.elements", **payload)
+            await asyncio.sleep(0.05)
+            lines = await finish(ws, s)
+            inserts = [l for l in lines if l["line"].startswith("type #1")]
+            assert [l["line"] for l in inserts] == ['type #1 "Ann"', 'type #1 "Bob"'], lines
+            assert all(l["step_id"] for l in inserts)
+            assert inserts[0]["step_id"] != inserts[1]["step_id"], inserts
+            assert inserts[0]["task_id"] == inserts[1]["task_id"]
+            assert [a[2] for a in s.acted if a[1] == "el_type"] == ['type #1 "Ann"', 'type #1 "Bob"']
+            assert len([a for a in s.acted if a[1] == "el_type"]) == 2
+
+    asyncio.run(run())
 
 
 def test_moves_and_releases_are_never_ledgered_action_lines():
@@ -426,8 +509,9 @@ def test_uncertain_feedback_does_not_say_the_action_did_not_run(monkeypatch):
             async def fake_request(key, kind, timeout, **data):
                 if kind == "computer.commands":
                     sent.append(data["cmds"][0])
-                    # A fresh capture is waiting when the uncertain answer returns.
-                    s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now()))
+                    # A fresh capture (after the dispatch) is waiting when the
+                    # uncertain answer returns.
+                    s.ring.push(Frame(b"\xff\xd8jpeg", 64, 40, s.clock.now() + 0.05))
                     return {"ok": True, "at": 1.0, "observed": {"via": "ledger", "status": "uncertain"}}
                 return None  # acknowledgement lost
 

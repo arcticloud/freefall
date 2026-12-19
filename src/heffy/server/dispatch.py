@@ -13,6 +13,7 @@ from .. import draw
 from ..act.quartz import DryRunBackend
 from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain, action_key
+from ..capture.ring import captured_after
 from ..clock import ActionTiming
 from ..decide.local import _INVISIBLE, LocalDecider
 from ..commands import (
@@ -737,8 +738,20 @@ class WireSink(Executor):
         self.step_turns: dict[str, int] = {}
         self.held_step_id = None  # answered already_applied: keep its id for a continuation
         self.uncertain_after_seq = None  # the frame an uncertain step was sent on
+        self.uncertain_after_t = None  # session time the uncertain step was dispatched
+        self.uncertain_after_client_t = None  # the client's clock when it ran it (ack at)
         self.current_turn = 0
         self.in_turn = False  # False: authored steps (routines, instant raw batches)
+        # When the last command went out to the client and (from its ack)
+        # when the client ran it on its own clock. Recovery waits compare a
+        # frame's capture time with these, never just its arrival sequence.
+        self.dispatch_t = None
+        self.dispatch_client_t = None
+
+    def _mark_uncertain(self, frame):
+        self.uncertain_after_seq = frame.seq
+        self.uncertain_after_t = self.dispatch_t if self.dispatch_t is not None else self.s.clock.now()
+        self.uncertain_after_client_t = self.dispatch_client_t
 
     def ledger_task_id(self):
         """The durable, globally unique id of the task this step belongs to:
@@ -762,10 +775,12 @@ class WireSink(Executor):
         self.in_turn = True
         self.turn_frame_seq = frame_seq
 
-    def begin_step(self, cmd: Command, frame_seq=None):
+    def begin_step(self, cmd: Command, frame_seq=None, frame=None):
         """The step id this emission of an action gets (issue #11), stored on
         this one Command (`cmd.step_id`). None when there is no task (a direct
-        call: no ids are sent)."""
+        call: no ids are sent). `frame` lets a repeat after an uncertain step
+        become a new step only once a frame captured after that dispatch
+        arrived; `frame_seq` is the fallback for callers without the frame."""
         task_id = self.ledger_task_id()
         if task_id is None:
             cmd.step_id = None
@@ -778,25 +793,36 @@ class WireSink(Executor):
             self.step_turns = {}
             self.held_step_id = None
             self.uncertain_after_seq = None
+            self.uncertain_after_t = None
+            self.uncertain_after_client_t = None
         key = action_key(cmd)
         # A repeat after an uncertain step is unresolved on the old screen;
-        # only a fresh capture makes it a new deliberate occurrence.
+        # only a capture made after that dispatch makes it a new deliberate
+        # occurrence. A buffered older frame with a newer sequence never does.
         if self.step_id is not None and self.step_key == key and self.steps.get(self.step_id) == "uncertain":
-            if (
-                frame_seq is not None
-                and self.uncertain_after_seq is not None
-                and frame_seq > self.uncertain_after_seq
-            ):
+            if frame is not None and self.uncertain_after_t is not None:
+                fresh = captured_after(frame, self.uncertain_after_t, self.uncertain_after_client_t)
+            else:
+                fresh = (
+                    frame_seq is not None
+                    and self.uncertain_after_seq is not None
+                    and frame_seq > self.uncertain_after_seq
+                )
+            if fresh:
                 self.step_key = None
                 self.step_id = None
                 self.uncertain_after_seq = None
+                self.uncertain_after_t = None
+                self.uncertain_after_client_t = None
         if self.step_id is not None and self.step_key == key:
             state = self.steps.get(self.step_id)
             if state in ("planned", "sent", "failed", "uncertain"):
                 cmd.step_id = self.step_id
                 return self.step_id
             if state in ("applied", "done"):
-                if self.held_step_id == self.step_id:
+                # A held already_applied id is only for a planner continuation;
+                # an authored step (routine, instant batch) always gets its own.
+                if self.in_turn and self.held_step_id == self.step_id:
                     cmd.step_id = self.step_id
                     return self.step_id
                 if self.in_turn and self.step_turns.get(self.step_id) == self.current_turn:
@@ -914,7 +940,14 @@ class WireSink(Executor):
         s.sent_cmd_id = s.cmd_id
         if step_id is not None:
             self.steps[step_id] = "sent"  # on its way; only the client's answer moves it on
+        # The dispatch moment (session clock), before the request leaves for
+        # the client; any frame captured after it may unlock recovery.
+        self.dispatch_t = s.clock.now()
+        self.dispatch_client_t = None
         reply = await s.request(s.cmd_id, "computer.commands", 30, cmds=[item])
+        at = reply.get("at") if isinstance(reply, dict) else None
+        if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at):
+            self.dispatch_client_t = float(at)
         if not reply or reply.get("ok") is not True:
             error = (reply or {}).get("error") or "no acknowledgement"
             if step_id is not None:
@@ -922,7 +955,7 @@ class WireSink(Executor):
                     # The acknowledgement was lost: the client may have run
                     # it. Unknown, never retried without a fresh capture.
                     self.steps[step_id] = "uncertain"
-                    self.uncertain_after_seq = frame.seq
+                    self._mark_uncertain(frame)
                     return ExecResult(
                         cmd, error="ledger_uncertain: no acknowledgement for this step; its outcome is unknown"
                     )
@@ -932,7 +965,7 @@ class WireSink(Executor):
                 else:
                     # A partial or ambiguous client error may have acted.
                     self.steps[step_id] = "uncertain"
-                    self.uncertain_after_seq = frame.seq
+                    self._mark_uncertain(frame)
                     return ExecResult(cmd, error=f"ledger_uncertain: {error}")
             return ExecResult(cmd, error=error)
         observed = reply.get("observed")
@@ -946,7 +979,7 @@ class WireSink(Executor):
                 self.held_step_id = step_id
             elif status == "uncertain":
                 self.steps[step_id] = "uncertain"
-                self.uncertain_after_seq = frame.seq
+                self._mark_uncertain(frame)
                 return ExecResult(
                     cmd,
                     error="ledger_uncertain: the client was interrupted with this step and cannot say whether it ran",
@@ -977,10 +1010,7 @@ class WireSink(Executor):
             await s.emit("say", text=CLIPBOARD_NOTICE, local=True)
         if cmd.verb == "scroll":  # "again" / "a little more" repeat it (instant.py)
             s.last_scroll = (s.clock.now(), cmd.args["dx"], cmd.args["dy"])
-        at = reply.get("at")
-        client_t = (
-            float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at) else None
-        )
+        client_t = self.dispatch_client_t
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -1238,9 +1268,17 @@ class SessionBrain(Brain):
                 self.killswitch.trigger(error.split(": ", 1)[1])
             elif error and error.startswith("ledger_uncertain"):
                 # The step may have run. A fresh capture is required before
-                # the planner may repeat it, in every mode (Drive included).
+                # the planner may repeat it, in every mode (Drive included):
+                # the frame's capture time must be after the dispatch (and,
+                # for a client frame with `captured`, after the client's own
+                # clock at dispatch), never just a newer arrival seq.
                 wait = min(5.0, max(1.0, self.cfg.app_response_timeout_s))
-                fresh = await s.ring.wait_for(lambda f: f.seq > frame.seq, wait)
+                ex = self.executor
+                dispatched_t = getattr(ex, "dispatch_t", None)
+                if dispatched_t is None:
+                    dispatched_t = self.clock.now()
+                client_t = getattr(ex, "dispatch_client_t", None)
+                fresh = await s.ring.wait_captured_after(dispatched_t, wait, client_t)
                 if fresh is None:
                     self.killswitch.trigger("no fresh frame after an uncertain step")
                 elif self._recoveries < MAX_RECOVERIES:
